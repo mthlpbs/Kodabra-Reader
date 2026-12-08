@@ -13,7 +13,11 @@ $files = @(
   @{ url = "https://unpkg.com/jszip@3.10.1/dist/jszip.min.js";                out = "jszip.min.js" },
   @{ url = "https://unpkg.com/libarchive.js@2.0.2/dist/libarchive.js";        out = "libarchive/libarchive.js" },
   @{ url = "https://unpkg.com/libarchive.js@2.0.2/dist/worker-bundle.js";     out = "libarchive/worker-bundle.js" },
-  @{ url = "https://unpkg.com/libarchive.js@2.0.2/dist/libarchive.wasm";      out = "libarchive/libarchive.wasm" }
+  @{ url = "https://unpkg.com/libarchive.js@2.0.2/dist/libarchive.wasm";      out = "libarchive/libarchive.wasm" },
+  @{ url = "https://cdn.jsdelivr.net/npm/tesseract.js@6.0.1/dist/tesseract.min.js"; out = "tesseract/tesseract.min.js" },
+  @{ url = "https://cdn.jsdelivr.net/npm/tesseract.js@6.0.1/dist/worker.min.js"; out = "tesseract/worker.min.js" },
+  @{ url = "https://cdn.jsdelivr.net/npm/tesseract.js-core@6.0.0/tesseract-core-lstm.wasm.js"; out = "tesseract/tesseract-core-lstm.wasm.js" },
+  @{ url = "https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng@1.0.0/4.0.0_best_int/eng.traineddata.gz"; out = "tesseract/eng.traineddata.gz" }
 )
 
 foreach ($f in $files) {

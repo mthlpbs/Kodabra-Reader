@@ -1,5 +1,7 @@
 // Builds the edited PDF with pdf-lib: page order/rotation, merged docs, blank pages,
 // form values, and all annotations (highlights, ink, shapes, text, images, notes, whiteout).
+import { renderParagraphText } from './pdf-paragraph.js';
+
 const L = () => window.PDFLib;
 
 export const hexToRgb = (hex) => {
@@ -72,6 +74,68 @@ export function textFontSpec(a, size) {
 
 function firstBaseline(a, size, lh) {
   return a.baselineOffset ?? (a.fontSize * (lh - 1) / 2 + size * 0.8);
+}
+
+function paragraphFragments(a) {
+  const box = document.createElement('div');
+  const scaleX = a.scaleX ?? 1;
+  const { size } = scriptMetrics(a);
+  Object.assign(box.style, {
+    position: 'fixed', left: '-10000px', top: '0', visibility: 'hidden', pointerEvents: 'none',
+    width: `${a.w / scaleX}px`, font: textFontSpec(a, size), lineHeight: `${a.fontSize * a.lh}px`,
+    whiteSpace: 'pre-wrap', wordBreak: 'break-word', textAlign: a.align, textIndent: `${a.indent / scaleX}px`,
+  });
+  renderParagraphText(box, a);
+  const marker = document.createElement('i');
+  marker.style.display = 'inline-block';
+  box.prepend(marker);
+  document.body.append(box);
+  try {
+    const origin = box.getBoundingClientRect();
+    const shift = (a.baselineOffset ?? 0) - (marker.getBoundingClientRect().top - origin.top);
+    marker.remove();
+    const range = document.createRange();
+    const nodes = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+    const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+    const canvas = document.createElement('canvas').getContext('2d');
+    const fragments = [];
+    for (let node; (node = nodes.nextNode());) {
+      const style = a.runs?.[node.parentElement.dataset.textRun]?.style;
+      const fontSize = size * (style?.sizeRatio ?? 1);
+      const font = { ...a, ...style, fontSize };
+      canvas.font = textFontSpec(font, fontSize);
+      const ascent = canvas.measureText('Hg').fontBoundingBoxAscent;
+      let line = null;
+      for (const { segment, index } of segmenter.segment(node.data)) {
+        range.setStart(node, index);
+        range.setEnd(node, index + segment.length);
+        const r = range.getBoundingClientRect();
+        if (r.width === 0) continue;
+        if (!line || Math.abs(r.top - line.top) > 0.5) {
+          line = { text: '', font, top: r.top, y: r.top - origin.top + ascent + shift, left: r.left, right: r.right };
+          fragments.push(line);
+        }
+        line.text += segment;
+        line.left = Math.min(line.left, r.left);
+        line.right = Math.max(line.right, r.right);
+      }
+    }
+    return fragments.filter(run => run.text.trim()).map(run => ({
+      ...run, x: (run.left - origin.left) * scaleX, width: (run.right - run.left) * scaleX,
+    }));
+  } finally { box.remove(); }
+}
+
+function drawTextRun(page, text, options, stretch) {
+  if (stretch === 1) { page.drawText(text, options); return; }
+  const { pushGraphicsState, concatTransformationMatrix, popGraphicsState } = L();
+  const angle = (options.rotate?.angle || 0) * Math.PI / 180, cos = Math.cos(angle), sin = Math.sin(angle);
+  const sx = 1 + (stretch - 1) * cos * cos, sy = 1 + (stretch - 1) * sin * sin;
+  const skew = (stretch - 1) * cos * sin;
+  page.pushOperators(pushGraphicsState(), concatTransformationMatrix(sx, skew, skew, sy,
+    options.x * (1 - sx) - options.y * skew, options.y * (1 - sy) - options.x * skew));
+  try { page.drawText(text, options); }
+  finally { page.pushOperators(popGraphicsState()); }
 }
 
 async function embedDataUrl(doc, url) {
@@ -215,9 +279,22 @@ async function drawAnnots(doc, page, entry, annots, { font, LineCapStyle, PDFHex
   const toPdf = invert(entry.vt);
   const rot = degrees(entry.baseRot || 0);
   const BM = L().BlendMode;
+  for (const a of annots) if (a.type === 'graphic-patch') {
+    for (const tile of a.tiles) await drawGraphicBitmap(doc, page, tile, toPdf, rot);
+  }
+  for (const a of annots) if (a.type === 'table-layout') {
+    page.drawSvgPath(pathFromPoints(rectPts(...a.cover), toPdf, true), { x: 0, y: 0, color: hexToRgb(a.fill), borderWidth: 0 });
+  }
+  for (const a of annots) if (a.outlinePatch) await drawGraphicBitmap(doc, page, a.outlinePatch, toPdf, rot);
+  for (const a of annots) if (a.type === 'graphic-object' && a.asset) {
+    await drawGraphicObject(doc, page, a, toPdf);
+    if (a.foreground) await drawGraphicBitmap(doc, page, a.foreground, toPdf, rot);
+  }
   // covers for edited text go down first so later highlights / drawings stay visible on top
-  for (const a of annots) if (a.type === 'text' && a.cover) {
-    try { page.drawSvgPath(pathFromPoints(rectPts(...a.cover), toPdf, true), { x: 0, y: 0, color: hexToRgb(a.coverColor || '#ffffff'), borderWidth: 0 }); } catch { /* skip */ }
+  for (const a of annots) if (a.type === 'text') {
+    for (const cover of a.covers || (a.cover ? [a.cover] : [])) {
+      try { page.drawSvgPath(pathFromPoints(a.coverPoints || rectPts(...cover), toPdf, true), { x: 0, y: 0, color: hexToRgb(a.coverColor || '#ffffff'), borderWidth: 0 }); } catch { /* skip */ }
+    }
   }
   for (const a of annots) {
     try {
@@ -270,13 +347,53 @@ async function drawAnnots(doc, page, entry, annots, { font, LineCapStyle, PDFHex
             page.drawSvgPath(pathFromPoints(rectPts(a.x - bw / 2, a.y - bw / 2, a.w + bw, a.h + bw), toPdf, true), { x: 0, y: 0, borderColor: hexToRgb(a.borderColor), borderWidth: bw, borderOpacity: opacity });
           }
           if (!String(a.text || '').trim()) break;
+          if (a.paragraph) {
+            const unit = Math.hypot(entry.vt[0], entry.vt[1]);
+            for (const run of paragraphFragments(a)) {
+              const bx = a.x + run.x, by = a.y + run.y;
+              const [px, py] = toPdf(bx, by);
+              const size = run.font.fontSize;
+              let f, naturalWidth;
+              if (STD_FONTS.has(run.font.font)) {
+                try {
+                  f = await font(run.font.font, run.font.bold, run.font.italic);
+                  naturalWidth = f.widthOfTextAtSize(run.text, size);
+                } catch { /* fall back to the browser font */ }
+              }
+              if (naturalWidth > 0) {
+                const options = { x: px, y: py, size: size / unit, font: f, color, opacity, rotate: rot };
+                drawTextRun(page, run.text, options, run.width / naturalWidth);
+                const t = Math.max(0.5, size * 0.065);
+                const decorations = [];
+                if (a.underline) decorations.push(...lineShapes(bx, bx + run.width, by + size * 0.13, a.ulStyle || 'solid', t));
+                if (a.strike) decorations.push(...lineShapes(bx, bx + run.width, by - size * 0.28, 'solid', t));
+                for (const sh of decorations) page.drawSvgPath(pathFromPoints(sh.pts, toPdf), {
+                  x: 0, y: 0, borderColor: color, borderWidth: sh.width, borderOpacity: opacity,
+                  borderDashArray: sh.dash || undefined, borderLineCap: sh.round ? LineCapStyle.Round : LineCapStyle.Butt,
+                });
+              } else {
+                const measure = document.createElement('canvas').getContext('2d');
+                measure.font = textFontSpec(run.font, size);
+                const width = measure.measureText(run.text).width;
+                const bitmap = textToPng({ ...run.font, text: run.text, w: run.width, h: size * 1.4, lh: 1.4,
+                  scaleX: width ? run.width / width : 1, baselineOffset: size, pad: 0, nowrap: true, bg: null, script: null, align: 'left' });
+                const img = await embedDataUrl(doc, bitmap.dataUrl);
+                const [ix, iy] = toPdf(bx, by - size + bitmap.h);
+                page.drawImage(img, { x: ix, y: iy, width: bitmap.w / unit, height: bitmap.h / unit, rotate: rot, opacity });
+              }
+            }
+            break;
+          }
           const pad = a.pad ?? 2, lh = a.lh || 1.2;
           const { size, dy } = scriptMetrics(a);
+          const angle = (a.rotation || 0) * Math.PI / 180, cos = Math.cos(angle), sin = Math.sin(angle);
+          const pointToPdf = a.rotation ? (x, y) => toPdf(a.x + (x - a.x) * cos - (y - a.y) * sin, a.y + (x - a.x) * sin + (y - a.y) * cos) : toPdf;
+          const textRotation = a.rotation ? degrees((entry.baseRot || 0) - a.rotation) : rot;
           const drawAsPng = async () => {
             const { dataUrl, w, h } = textToPng({ ...a, bg: null });
             const img = await embedDataUrl(doc, dataUrl);
-            const [px, py] = toPdf(a.x, a.y + h);
-            page.drawImage(img, { x: px, y: py, width: w, height: h, rotate: rot, opacity });
+            const [px, py] = pointToPdf(a.x, a.y + h);
+            page.drawImage(img, { x: px, y: py, width: w, height: h, rotate: textRotation, opacity });
           };
           if (!STD_FONTS.has(a.font || 'Helvetica')) {
             await drawAsPng();
@@ -296,25 +413,16 @@ async function drawAnnots(doc, page, entry, annots, { font, LineCapStyle, PDFHex
               const lw = (measure?.measureText(ln).width ?? naturalWidth) * (a.scaleX ?? 1);
               const ox = a.align === 'center' ? (avail - lw) / 2 : a.align === 'right' ? avail - lw : 0;
               const bx = a.x + pad + Math.max(0, ox), by = a.y + pad + dy + firstBaseline(a, size, lh) + a.fontSize * i * lh;
-              const [px, py] = toPdf(bx, by);
+              const [px, py] = pointToPdf(bx, by);
               const stretch = naturalWidth > 0 && lw > 0 ? lw / naturalWidth : 1;
-              const options = { x: px, y: py, size: pdfSize, font: f, color, opacity, rotate: rot };
-              if (stretch === 1) page.drawText(ln, options);
-              else {
-                const { pushGraphicsState, concatTransformationMatrix, popGraphicsState } = L();
-                const [nextX] = toPdf(bx + 1, by);
-                const sx = nextX !== px ? stretch : 1;
-                const sy = nextX === px ? stretch : 1;
-                page.pushOperators(pushGraphicsState(), concatTransformationMatrix(sx, 0, 0, sy, px * (1 - sx), py * (1 - sy)));
-                try { page.drawText(ln, options); }
-                finally { page.pushOperators(popGraphicsState()); }
-              }
+              const options = { x: px, y: py, size: pdfSize, font: f, color, opacity, rotate: textRotation };
+              drawTextRun(page, ln, options, stretch);
               const deco = [];
               const t = Math.max(0.5, size * 0.065);
               if (a.underline) deco.push(...lineShapes(bx, bx + lw, by + size * 0.13 + (a.ulStyle === 'double' ? t : 0), a.ulStyle || 'solid', t));
               if (a.strike) deco.push(...lineShapes(bx, bx + lw, by - size * 0.28, 'solid', t));
               for (const sh of deco)
-                page.drawSvgPath(pathFromPoints(sh.pts, toPdf), { x: 0, y: 0, borderColor: color, borderWidth: sh.width, borderOpacity: opacity,
+                page.drawSvgPath(pathFromPoints(sh.pts, pointToPdf), { x: 0, y: 0, borderColor: color, borderWidth: sh.width, borderOpacity: opacity,
                   borderDashArray: sh.dash || undefined, borderLineCap: sh.round ? LineCapStyle.Round : LineCapStyle.Butt });
             });
           } catch {
@@ -343,4 +451,37 @@ async function drawAnnots(doc, page, entry, annots, { font, LineCapStyle, PDFHex
       }
     } catch (e) { console.warn('annotation export failed', a, e); }
   }
+}
+
+async function drawGraphicBitmap(doc, page, { src, x, y, w, h }, toPdf, rotate) {
+  const image = await embedDataUrl(doc, src);
+  const [px, py] = toPdf(x, y + h);
+  page.drawImage(image, { x: px, y: py, width: w, height: h, rotate });
+}
+
+async function drawGraphicObject(doc, page, { x, y, w, h, asset: a }, toPdf) {
+  const p = L();
+  const image = a.src && await embedDataUrl(doc, a.src);
+  const place = (px, py) => toPdf(x + (px - a.x) * w / a.w, y + (py - a.y) * h / a.h);
+  const [tx, ty] = place(0, 0), [xx, xy] = place(1, 0), [yx, yy] = place(0, 1);
+  const path = commands => commands.map(([op, ...args]) => ({ M: p.moveTo, L: p.lineTo, C: p.appendBezierCurve, Z: p.closePath }[op])(...args));
+  page.pushOperators(p.pushGraphicsState(), p.concatTransformationMatrix(xx - tx, xy - ty, yx - tx, yy - ty, tx, ty));
+  try {
+    for (const c of a.clipPaths || []) page.pushOperators(...path(c.commands), c.rule === 'evenodd' ? p.clipEvenOdd() : p.clip(), p.endPath());
+    if (image) {
+      const matrix = a.imageMatrix || [a.w, 0, 0, a.h, a.x, a.y];
+      page.pushOperators(p.concatTransformationMatrix(...matrix), p.concatTransformationMatrix(1, 0, 0, -1, 0, 1));
+      page.drawImage(image, { x: 0, y: 0, width: 1, height: 1, opacity: a.fillAlpha });
+      return;
+    }
+    const paint = [];
+    const opacity = page.maybeEmbedGraphicsState({ opacity: a.fillAlpha, borderOpacity: a.strokeAlpha });
+    if (opacity) paint.push(p.setGraphicsState(opacity));
+    if (a.fillRule) paint.push(p.setFillingColor(hexToRgb(a.fill)));
+    if (a.strokeWidth) paint.push(p.setStrokingColor(hexToRgb(a.stroke)), p.setLineWidth(a.strokeWidth), p.setLineCap(a.cap), p.setLineJoin(a.join),
+      p.PDFOperator.of(p.PDFOperatorNames.SetLineMiterLimit, [p.PDFNumber.of(a.miter)]), p.setDashPattern(...a.dash));
+    const finish = a.fillRule === 'evenodd' ? p.PDFOperator.of(a.strokeWidth ? p.PDFOperatorNames.FillEvenOddAndStroke : p.PDFOperatorNames.FillEvenOdd)
+      : a.fillRule && a.strokeWidth ? p.fillAndStroke() : a.fillRule ? p.fill() : p.stroke();
+    page.pushOperators(...paint, ...path(a.commands), finish);
+  } finally { page.pushOperators(p.popGraphicsState()); }
 }

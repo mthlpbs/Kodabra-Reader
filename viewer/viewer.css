@@ -271,10 +271,30 @@ input.inp:focus,select.sel:focus{outline:2px solid var(--acc-soft);border-color:
 .pdf-scroll.hand{cursor:grab}
 .pdf-scroll.hand.grabbing{cursor:grabbing}
 .pdf-scroll.hand .textLayer{pointer-events:none}
+.pdf-scroll.edit-text-mode .textLayer{user-select:none}
 .pdf-pages{display:flex;flex-direction:column;align-items:center;gap:16px;padding:24px 24px 80px;min-width:min-content}
 .pdf-pages.spread{flex-direction:row;flex-wrap:wrap;justify-content:center;align-content:flex-start}
 .pdf-page{position:relative;background:#fff;box-shadow:var(--page-shadow);flex:none;zoom:var(--pdf-preview-zoom,1)}
 .pdf-page .inner{position:absolute;left:0;top:0;transform-origin:0 0}
+.pdf-graphic-selection{position:absolute;pointer-events:none;z-index:6;border:1.5px solid var(--acc);box-shadow:0 0 0 1px var(--acc-fg);left:calc(var(--scale-factor)*var(--graphic-x));top:calc(var(--scale-factor)*var(--graphic-y));width:max(2px,calc(var(--scale-factor)*var(--graphic-w)));height:max(2px,calc(var(--scale-factor)*var(--graphic-h)))}
+.pdf-vector-marquee{background:var(--acc-soft);box-shadow:none;z-index:7}
+.textLayer .covered-table-text{visibility:hidden;pointer-events:none}
+.pdf-graphic-selection .gh{position:absolute;width:8px;height:8px;background:#fff;border:1.5px solid var(--acc);box-sizing:border-box;pointer-events:auto}
+.pdf-graphic-selection .gh::before{content:"";position:absolute;inset:-5px}
+.pdf-graphic-selection .gh-nw{left:-5px;top:-5px;cursor:nwse-resize}
+.pdf-graphic-selection .gh-n{left:calc(50% - 4px);top:-5px;cursor:ns-resize}
+.pdf-graphic-selection .gh-ne{right:-5px;top:-5px;cursor:nesw-resize}
+.pdf-graphic-selection .gh-e{right:-5px;top:calc(50% - 4px);cursor:ew-resize}
+.pdf-graphic-selection .gh-se{right:-5px;bottom:-5px;cursor:nwse-resize}
+.pdf-graphic-selection .gh-s{left:calc(50% - 4px);bottom:-5px;cursor:ns-resize}
+.pdf-graphic-selection .gh-sw{left:-5px;bottom:-5px;cursor:nesw-resize}
+.pdf-graphic-selection .gh-w{left:-5px;top:calc(50% - 4px);cursor:ew-resize}
+.a-graphic-layer{position:absolute;pointer-events:none}
+.edit-text-mode .a-graphic-item{pointer-events:auto;cursor:pointer}
+.graphic-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.graphic-fields label{display:grid;gap:4px}
+.graphic-fields input{width:100%;min-width:0}
+.label-area{cursor:crosshair}
 .pdf-page canvas.pc{position:absolute;inset:0;width:100%;height:100%;display:block}
 .pdf-page .pnum{position:absolute;bottom:-20px;left:0;right:0;text-align:center;font-size:11px;color:var(--mut)}
 [data-page=sepia] .pdf-page{background:#d7b98a}
@@ -283,10 +303,12 @@ input.inp:focus,select.sel:focus{outline:2px solid var(--acc-soft);border-color:
 [data-page=black] .pdf-page{background:#000}
 [data-page=dark] .pdf-page canvas.pc,
 [data-page=dark] .annot-layer .a-cover,
+[data-page=dark] .annot-layer .a-graphic-layer,
 [data-page=dark] .annot-layer .a-text.is-edit,
 [data-page=dark] .annot-layer rect.wo{filter:invert(.9) hue-rotate(180deg)}
 [data-page=black] .pdf-page canvas.pc,
 [data-page=black] .annot-layer .a-cover,
+[data-page=black] .annot-layer .a-graphic-layer,
 [data-page=black] .annot-layer .a-text.is-edit,
 [data-page=black] .annot-layer rect.wo{filter:invert(1) hue-rotate(180deg) brightness(.62) contrast(1.18)}
 .hl-search{position:absolute;background:rgba(255,200,0,.45);border-radius:2px;pointer-events:none;mix-blend-mode:multiply}
@@ -617,6 +639,10 @@ input.inp:focus,select.sel:focus,.page-input:focus{outline:none;border-color:var
 #ctx-menu .menu-sw:hover{transform:scale(1.15)}
 #ctx-menu .menu-sw.on{box-shadow:0 0 0 2px var(--menu),0 0 0 3.5px var(--acc)}
 #ctx-menu .menu-item{display:flex;align-items:center;gap:10px;width:100%}
+#ctx-menu .menu-flyout-caret{display:flex;margin-left:auto}
+#ctx-menu .menu-flyout-trigger[aria-expanded=true],#ctx-submenu > button:focus-visible{background:var(--acc);color:#fff}
+#ctx-menu .menu-flyout-trigger[aria-expanded=true] svg{color:inherit}
+#ctx-submenu{z-index:1001;min-width:110px;max-height:calc(100dvh - 12px);overflow:auto;user-select:none;animation:none}
 
 /* ---------- property rows ---------- */
 .pf-row{display:flex;align-items:center;justify-content:space-between;gap:16px}

@@ -1,6 +1,9 @@
 // PDF annotation layer: rendering + interactive tools + property bar
 import { h, icon, ib, esc, uid, clamp, modal, pickFile, readAsDataURL, showMenu, hideMenu, selectionMenu, HL_COLORS, toast, TTS, getSystemFonts, cachedSystemFonts, SYMBOL_FONT_RE } from '../util.js';
 import { arrowHead, lineShapes, LINE_STYLES, scriptMetrics, cssFontFamily, textFontSpec, STD_FONTS } from './pdf-export.js';
+import { findParagraph, caretAtPoint, setTextCaret, renderParagraphText, readParagraphRuns } from './pdf-paragraph.js';
+import { graphicsSvg } from './pdf-graphics.js';
+import { imageCanvas, imageCopyMenu } from './pdf-image-copy.js';
 import { colorPanel } from '../ui/color-picker.js';
 
 const NS = 'http://www.w3.org/2000/svg';
@@ -23,7 +26,7 @@ export const TOOLS = [
   { id: 'arrow', icon: 'arrow', title: 'Arrow (A)', props: ['color', 'width', 'opacity'], key: 'a' },
   '|',
   { id: 'text', icon: 'text', title: 'Add text (T)', props: ['color', 'textfmt'], key: 't' },
-  { id: 'edittext', icon: 'edit-text', title: 'Edit existing text — keeps its font & color (E)', key: 'e' },
+  { id: 'edittext', icon: 'edit', title: 'Edit (E)', key: 'e' },
   { id: 'note', icon: 'note', title: 'Sticky note (N)', props: ['color'], key: 'n' },
   { id: 'image', icon: 'image', title: 'Insert image (I)', key: 'i' },
   { id: 'signature', icon: 'sign', title: 'Signature (S)', key: 's' },
@@ -69,7 +72,7 @@ export class PdfTools {
       const bar = this.app.ui.propbar;
       if (e.target.closest?.('.cp-float, .ls-menu, .size-float')) return; // floating colour picker, line menu, or font-size list
       if (!e.target.closest?.('.sw-more, .ls-btn, .tf-caret')) this.closeOverlay?.(); // the opener toggles itself
-      if (e.target.closest?.('#ctx-menu')) return;                       // right-click menu handles its own clicks
+      if (e.target.closest?.('#ctx-menu, #ctx-submenu')) return;         // right-click menu handles its own clicks
       if (bar.hidden || bar.contains(e.target)) return;
       if (this.popAnchor === 'tool' && this.btns?.[this.tool]?.contains(e.target)) this.skipReopen = true;
       this.closePop();
@@ -166,8 +169,10 @@ export class PdfTools {
     else if (id === 'signature') { const src = await this.signatureDialog(); if (!src) return; await this.prepareImage(src, 180); }
     else if (id === 'stamp') { const src = await this.stampDialog(); if (!src) return; await this.prepareImage(src, 160); }
     else this.pending = null;
+    if (id !== this.tool) { this.app.cancelVectorMarquee(); this.app.clearGraphic(); }
     this.tool = id;
     for (const [k, b] of Object.entries(this.btns)) b.classList.toggle('on', k === id);
+    this.btns.edittext.setAttribute('aria-pressed', String(id === 'edittext'));
     this.deselect();
     this.app.scrollEl.classList.toggle('hand', id === 'hand');
     this.app.scrollEl.dataset.tool = this.pending && id !== 'stamp' ? 'place' : id;
@@ -177,7 +182,7 @@ export class PdfTools {
     for (const pv of this.app.views.values()) this.attachCapture(pv);
     this.renderPropbar(true);
     if (this.pending) toast('Click on a page to place it', '', 2000);
-    if (id === 'edittext') toast('Click any text in the PDF to replace it', '', 2400);
+    if (id === 'edittext') toast('Click text to edit. Right-click a graphic for actions. Shift-click to select multiple.', '', 3200);
   }
 
   async prepareImage(src, maxW = 220) {
@@ -305,10 +310,10 @@ export class PdfTools {
       color: a.color, opacity: a.opacity ?? 1,
       fontSize: sm.size * s + 'px', lineHeight: (a.fontSize * (a.lh || 1.2) * s) + 'px',
       fontWeight: css ? css.weight : a.bold ? 700 : 400, fontStyle: css ? css.style : a.italic ? 'italic' : 'normal',
-      fontFamily: css ? css.family : stdFam, textAlign: a.align || 'left',
+      fontFamily: css ? css.family : stdFam, textAlign: a.align || 'left', textIndent: (a.indent || 0) * s / scaleX + 'px',
       textDecorationLine: deco, textDecorationStyle: ulMap[a.ulStyle] || 'solid',
       textDecorationThickness: a.ulStyle === 'thick' ? '0.14em' : '0.065em',
-      transform: [shift && `translateY(${shift * s}px)`, scaleX !== 1 && `scaleX(${scaleX})`].filter(Boolean).join(' '),
+      transform: [a.rotation && `rotate(${a.rotation}deg)`, shift && `translateY(${shift * s}px)`, scaleX !== 1 && `scaleX(${scaleX})`].filter(Boolean).join(' '),
       transformOrigin: 'left top',
       background: a.bg || 'transparent',
       boxShadow: a.borderColor ? `0 0 0 ${(a.borderWidth || 1) * s}px ${a.borderColor}` : 'none',
@@ -550,12 +555,34 @@ export class PdfTools {
     layer.innerHTML = '';
     const interactive = this.tool === 'select' || this.tool === 'eraser';
     const list = this.annots(pv.key);
+    const hiddenTableText = this.app.hiddenTableText(pv);
+    for (const span of pv.inner.querySelectorAll('.textLayer span[role=presentation]')) {
+      span.classList.toggle('covered-table-text', hiddenTableText.has(this.app.textRuns.get(span)?.index));
+    }
+    for (const a of list) if (a.type === 'table-layout') {
+      const [x, y, w, hh] = a.cover;
+      const cover = h('div', { class: 'a-cover', style: `position:absolute;left:${x * s}px;top:${y * s}px;width:${w * s}px;height:${hh * s}px;background:${a.fill}` });
+      layer.append(cover);
+    }
+    const paintImage = (image, id) => {
+      const el = h('img', { class: id ? 'a-graphic-layer a-graphic-item' : 'a-graphic-layer', src: image.src, alt: '', draggable: 'false', 'data-id': id });
+      Object.assign(el.style, { left: image.x * s + 'px', top: image.y * s + 'px', width: image.w * s + 'px', height: image.h * s + 'px' });
+      layer.append(el);
+    };
+    for (const a of list) if (a.type === 'graphic-patch') for (const tile of a.tiles) paintImage(tile);
+    for (const a of list) if (a.outlinePatch) paintImage(a.outlinePatch);
+    for (const a of list) if (a.type === 'graphic-object' && a.asset) {
+      paintImage({ ...a, src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(graphicsSvg([a]))}` }, a.id);
+      if (a.foreground) paintImage(a.foreground);
+    }
     // white covers that hide original PDF text stay under every annotation
-    for (const a of list) if (a.type === 'text' && a.cover) {
-      const [cx, cy, cw, ch] = a.cover;
-      const cov = h('div', { class: 'a-cover' });
-      Object.assign(cov.style, { position: 'absolute', left: cx * s + 'px', top: cy * s + 'px', width: cw * s + 'px', height: ch * s + 'px', background: a.coverColor || '#fff', pointerEvents: 'none', zIndex: '0' });
-      layer.append(cov);
+    for (const a of list) if (a.type === 'text') {
+      for (const [cx, cy, cw, ch] of a.covers || (a.cover ? [a.cover] : [])) {
+        const cov = h('div', { class: 'a-cover' });
+        Object.assign(cov.style, { position: 'absolute', left: cx * s + 'px', top: cy * s + 'px', width: cw * s + 'px', height: ch * s + 'px', background: a.coverColor || '#fff', pointerEvents: 'none', zIndex: '0' });
+        if (a.coverPoints) cov.style.clipPath = `polygon(${a.coverPoints.map(([x, y]) => `${(x - cx) * s}px ${(y - cy) * s}px`).join(',')})`;
+        layer.append(cov);
+      }
     }
     list.forEach((a, index) => {
       const op = a.opacity ?? 1;
@@ -619,7 +646,10 @@ export class PdfTools {
             pointerEvents: interactive || (a.edit && this.tool === 'edittext') ? 'auto' : 'none',
           });
           this.paintLiveText(d, a);
-          d.textContent = a.text;
+          if (a.paragraph) {
+            d.setAttribute('aria-label', 'Edit PDF paragraph');
+            renderParagraphText(d, a);
+          } else d.textContent = a.text;
           if ((a.cover || a.edit) && this.tool === 'select') {
             d.style.cursor = 'text';
             d.style.userSelect = 'text';
@@ -654,6 +684,9 @@ export class PdfTools {
     });
     layer.onpointerdown = (e) => this.annotPointerDown(e, pv);
     layer.oncontextmenu = (e) => {
+      if (this.tool === 'edittext' && e.target.closest('.a-graphic-item')) return;
+      if (!e.target.isContentEditable && e.target.closest('.a-text.is-edit') &&
+          ['select', 'edittext'].includes(this.tool) && this.app.graphicSelectionAt(pv, this.app.toLocal(e, pv)).length > 1) return;
       const el = e.target.closest('[data-id]'); const id = el?.dataset.id; if (!id) return;
       const a0 = this.find(pv.key, id); if (!a0) return;
       // PDF text that was edited goes back to ordinary text selection in the select tool
@@ -662,35 +695,7 @@ export class PdfTools {
       if (a0.type === 'text') {
         e.preventDefault(); e.stopPropagation();
         this.select(pv.key, id);
-        const editing = el.isContentEditable;
-        const selText = getSelection().toString();
-        const text = selText.trim() || a0.text || '';
-        const rect = el.getBoundingClientRect();
-        const items = [];
-        const props = this.annotPropNode(pv.key, id);
-        if (props.childElementCount) items.push({ node: props }, '-');
-        if (editing) {
-          items.push(
-            { icon: 'copy', label: 'Cut', kbd: 'Ctrl+X', run: () => { navigator.clipboard.writeText(selText); document.execCommand('delete'); } },
-            { icon: 'copy', label: 'Copy', kbd: 'Ctrl+C', run: () => navigator.clipboard.writeText(selText || a0.text || '') },
-            { icon: 'copy', label: 'Paste', kbd: 'Ctrl+V', run: async () => { el.focus(); const t = await navigator.clipboard.readText().catch(() => ''); if (t) document.execCommand('insertText', false, t); } },
-            { icon: 'check', label: 'Select all', kbd: 'Ctrl+A', run: () => { el.focus(); const r = document.createRange(); r.selectNodeContents(el); const s = getSelection(); s.removeAllRanges(); s.addRange(r); } },
-            '-');
-        } else {
-          items.push({ icon: 'edit-text', label: 'Edit text', run: () => this.editText(pv, a0, el) },
-            { icon: 'copy', label: 'Copy text', kbd: 'Ctrl+C', run: () => navigator.clipboard.writeText(a0.text || '') }, '-');
-        }
-        items.push(
-          { icon: 'speak', label: 'Read aloud', run: () => TTS.speakText(text) },
-          { icon: 'book', label: 'Dictionary', run: () => window.InkLookup.show({ mode: 'dictionary', text, rect }) },
-          { icon: 'globe', label: 'Translate', run: () => window.InkLookup.show({ mode: 'translate', text, rect }) },
-          '-',
-          { icon: 'copy', label: 'Duplicate', kbd: 'Ctrl+D', run: () => this.duplicate() },
-          { icon: 'up', label: 'Bring to front', run: () => this.reorder(pv.key, id, 1) },
-          { icon: 'down', label: 'Send to back', run: () => this.reorder(pv.key, id, -1) },
-          '-',
-          { icon: 'trash', label: 'Delete text box', run: () => this.deleteSelected() });
-        showMenu(e.clientX, e.clientY, items);
+        showMenu(e.clientX, e.clientY, this.textMenuItems(pv, a0, el));
         return;
       }
       if (a0.type === 'image') {
@@ -700,7 +705,7 @@ export class PdfTools {
         const props = this.annotPropNode(pv.key, id);
         if (props.childElementCount) items.push({ node: props }, '-');
         items.push(
-          { icon: 'copy', label: 'Copy', kbd: 'Ctrl+C', run: () => this.copyImage(a0) },
+          imageCopyMenu('Copy image as', async () => ({ canvas: await imageCanvas(a0.src) })),
           { icon: 'copy', label: 'Cut', kbd: 'Ctrl+X', run: async () => { if (await this.copyImage(a0, true)) this.remove(pv.key, id); } },
           { icon: 'image', label: 'Replace image…', run: () => this.replaceImage(pv.key, id) },
           '-',
@@ -736,6 +741,7 @@ export class PdfTools {
     const b = bbox(a), s = this.app.scale, pad = 3;
     const box = h('div', { class: 'sel-box' });
     Object.assign(box.style, { left: (b.x * s - pad) + 'px', top: (b.y * s - pad) + 'px', width: (b.w * s + pad * 2) + 'px', height: (b.h * s + pad * 2) + 'px' });
+    if (a.rotation) { box.style.transformOrigin = `${pad}px ${pad}px`; box.style.transform = `rotate(${a.rotation}deg)`; }
     if (RECTLIKE.has(a.type)) {
       const hd = h('div', { class: 'h' });
       hd.onpointerdown = (e) => this.resizeStart(e, pv, a);
@@ -835,7 +841,7 @@ export class PdfTools {
       const [x, y] = this.app.toLocal({ clientX: cx, clientY: cy }, v);
       const r = 7 / this.app.scale;
       const list = this.annots(v.key); let hit = false;
-      for (let i = list.length - 1; i >= 0; i--) if (!list[i].edit && hitTest(list[i], x, y, r)) { // edited PDF text is protected
+      for (let i = list.length - 1; i >= 0; i--) if (!list[i].edit && !['graphic-object', 'graphic-patch'].includes(list[i].type) && hitTest(list[i], x, y, r)) {
         if (this.selected?.id === list[i].id) this.selected = null;
         list.splice(i, 1); hit = true;
       }
@@ -898,6 +904,47 @@ export class PdfTools {
     const up = () => { removeEventListener('pointermove', mv); removeEventListener('pointerup', up); this.app.commit([pv.key]); };
     addEventListener('pointermove', mv); addEventListener('pointerup', up);
   }
+  /** The menu shown by right-clicking a text box, including while its text is being edited. */
+  textMenuItems(pv, a, el) {
+    const id = a.id;
+    const editing = el.isContentEditable;
+    const selText = getSelection().toString();
+    const text = selText.trim() || a.text || '';
+    const rect = el.getBoundingClientRect();
+    const items = [];
+    const props = this.annotPropNode(pv.key, id);
+    if (props.childElementCount) items.push({ node: props }, '-');
+    if (editing) {
+      items.push(
+        { icon: 'copy', label: 'Cut', kbd: 'Ctrl+X', run: () => { navigator.clipboard.writeText(selText); document.execCommand('delete'); } },
+        { icon: 'copy', label: 'Copy', kbd: 'Ctrl+C', run: () => navigator.clipboard.writeText(selText || a.text || '') },
+        { icon: 'copy', label: 'Paste', kbd: 'Ctrl+V', run: async () => { el.focus(); const t = await navigator.clipboard.readText().catch(() => ''); if (t) document.execCommand('insertText', false, t); } },
+        { icon: 'check', label: 'Select all', kbd: 'Ctrl+A', run: () => { el.focus(); const r = document.createRange(); r.selectNodeContents(el); const s = getSelection(); s.removeAllRanges(); s.addRange(r); } },
+        '-');
+    } else {
+      items.push({ icon: 'edit', label: 'Edit text', run: () => this.editText(pv, a, el) },
+        { icon: 'copy', label: 'Copy text', kbd: 'Ctrl+C', run: () => navigator.clipboard.writeText(a.text || '') }, '-');
+    }
+    items.push(
+      { icon: 'speak', label: 'Read aloud', run: () => TTS.speakText(text) },
+      { icon: 'book', label: 'Dictionary', run: () => window.InkLookup.show({ mode: 'dictionary', text, rect }) },
+      { icon: 'globe', label: 'Translate', run: () => window.InkLookup.show({ mode: 'translate', text, rect }) },
+      '-',
+      { icon: 'copy', label: 'Duplicate', kbd: 'Ctrl+D', run: () => this.duplicate() },
+      { icon: 'up', label: 'Bring to front', run: () => this.reorder(pv.key, id, 1) },
+      { icon: 'down', label: 'Send to back', run: () => this.reorder(pv.key, id, -1) },
+      '-',
+      { icon: 'trash', label: 'Delete text box', run: () => this.deleteSelected() });
+    return items;
+  }
+  /** Opens that text menu for the box that was just put into editing. */
+  openSelectedTextMenu(pv, point) {
+    const id = this.selected?.key === pv.key && this.selected.id;
+    const a = id && this.find(pv.key, id);
+    const el = id && pv.annotLayer?.querySelector(`[data-id="${id}"]`);
+    if (!a || a.type !== 'text' || !el) return;
+    showMenu(point.clientX, point.clientY, this.textMenuItems(pv, a, el));
+  }
   select(key, id) {
     const prev = this.selected?.key;
     this.selected = { key, id };
@@ -943,6 +990,9 @@ export class PdfTools {
     if (src.type === 'text' && live?.isContentEditable) src.text = live.innerText.replace(/\n$/, '');
     const a = structuredClone(src); a.id = uid();
     delete a.sourceIndex;
+    delete a.sourceIndices;
+    if (a.outlineIds) { delete a.outlineIds; delete a.outlinePatch; delete a.cover; }
+    if (a.paragraph) delete a.covers;
     translate(a, structuredClone(a), 12, 12);
     this.annots(this.selected.key).push(a); this.app.commit([this.selected.key]); this.select(this.selected.key, a.id);
   }
@@ -992,29 +1042,91 @@ export class PdfTools {
   }
 
   /* ---------------- edit existing text ---------------- */
-  editExistingSpan(span, pv, { item, index }) {
+  editOutlinedLabel(pv, label, point, patch) {
+    if (!pv.annotLayer) return;
+    this.finishTextEdit();
+    const previous = this.annots(pv.key).slice();
+    const { anchorX: x, baseline, font, size: fontSize, bold, advance: w, scaleX, text, color } = label;
+    const a = this.add(pv.key, { type: 'text', edit: true, outlineIds: label.ids, outlinePatch: patch,
+      x, y: baseline - fontSize, w, h: fontSize * 1.15, fontSize, font, bold, scaleX, text, color,
+      lh: 1.15, pad: 0, nowrap: true, opacity: 1,
+    }, false);
+    if (!patch) {
+      a.cover = [label.x - 0.5, label.y - 0.5, label.w + 1, label.h + 1];
+      a.coverColor = this.app.sampleColors(pv, label.x, label.y, label.w, label.h).bg;
+      this.render(pv);
+    }
+    this.alignTextBaseline(pv, a, baseline, x);
+    this.reopenTextEdit(pv, a.id, point, previous);
+  }
+
+  replaceLabelArea(pv) {
+    this.finishTextEdit();
+    const capture = h('div', { class: 'draw-capture label-area' });
+    pv.inner.append(capture);
+    toast('Drag a box around the label you want to replace', '', 2800);
+    capture.onclick = (e) => e.stopPropagation();
+    capture.onpointerdown = (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      capture.setPointerCapture(e.pointerId);
+      const [x, y] = this.app.toLocal(e, pv);
+      const frame = h('div', { class: 'pdf-graphic-selection', 'aria-hidden': 'true' });
+      capture.append(frame);
+      const box = (event) => {
+        const [px, py] = this.app.toLocal(event, pv);
+        return [Math.min(x, px), Math.min(y, py), Math.abs(px - x), Math.abs(py - y)];
+      };
+      capture.onpointermove = (event) => {
+        box(event).forEach((value, i) => frame.style.setProperty(`--graphic-${['x', 'y', 'w', 'h'][i]}`, `${value}px`));
+      };
+      capture.onpointercancel = () => capture.remove();
+      capture.onpointerup = (event) => {
+        const [left, top, w, hh] = box(event);
+        setTimeout(() => {
+          if (!capture.isConnected) return;
+          capture.remove();
+          if (w < 2 || hh < 2 || !pv.annotLayer) return;
+          const { fg, bg } = this.app.sampleColors(pv, left, top, w, hh);
+          const previous = this.annots(pv.key).slice();
+          const a = this.add(pv.key, { type: 'text', edit: true, x: left, y: top, w, h: hh, text: '', cover: [left, top, w, hh], coverColor: bg,
+            color: fg, font: 'Helvetica', fontSize: hh / 1.2, lh: 1.2, pad: 0, nowrap: true, opacity: 1 }, false);
+          this.reopenTextEdit(pv, a.id, 0, previous);
+        }, 0);
+      };
+    };
+  }
+
+  editExistingSpan(span, pv, { item, index }, point, single = false) {
+    this.finishTextEdit();
     const r = span.getBoundingClientRect();
     const a1 = this.app.toLocal({ clientX: r.left, clientY: r.top }, pv), a2 = this.app.toLocal({ clientX: r.right, clientY: r.bottom }, pv);
     const x = Math.min(a1[0], a2[0]), y = Math.min(a1[1], a2[1]), w = Math.abs(a2[0] - a1[0]), hh = Math.abs(a2[1] - a1[1]);
     const oldCover = [x - 0.5, y - 0.5, w + 1, hh + 1];
     const edits = this.annots(pv.key).filter((a) => a.edit);
+    const paragraph = edits.find(a => a.sourceIndices?.includes(index));
+    if (paragraph) { this.reopenTextEdit(pv, paragraph.id, point); return; }
+    const hit = caretAtPoint(point, span);
+    const offset = hit?.node === span.firstChild ? hit.offset : 0;
+    if (!single && this.editParagraph(span, pv, index, offset, edits)) return;
     const existing = edits.findLast((a) => a.sourceIndex === index)
       || edits.findLast((a) => a.sourceIndex == null && a.cover?.every((v, i) => Math.abs(v - oldCover[i]) < 0.75));
     if (existing) {
       existing.sourceIndex = index;
-      this.reopenTextEdit(pv, existing.id);
+      this.reopenTextEdit(pv, existing.id, point);
       return;
     }
     const font = this.app.fontInfo(item, pv);
     const { fg, bg } = this.app.sampleColors(pv, x, y, w, hh);
+    const graphic = this.annots(pv.key).findLast(a => a.type === 'graphic-object' && a.asset?.fillRule && a.asset.fill && x + w / 2 > a.x && x + w / 2 < a.x + a.w && y + hh / 2 > a.y && y + hh / 2 < a.y + a.h);
     const cssSize = parseFloat(getComputedStyle(span).fontSize) / this.app.scale;
     const lh = 1.15;
-    const source = this.app.textRunGeometry(item, pv);
+    const source = this.app.textRunGeometry(item, pv, undefined, true);
     const fs = source?.size ?? (cssSize > 1 && cssSize < hh * 2 ? cssSize : hh * 0.9);
     const boxH = fs * lh;
     const a = {
       type: 'text', edit: true, sourceIndex: index, x, y: y + (hh - boxH) / 2, w, h: boxH, text: item.str,
-      color: fg, bg: null, cover: oldCover, coverColor: bg,
+      color: fg, bg: null, cover: oldCover, coverColor: graphic?.asset.fill || bg,
       font: font.std, css: font.display, bold: font.bold, italic: font.italic,
       fontSize: fs, lh, pad: 0, nowrap: true, opacity: 1,
     };
@@ -1031,29 +1143,130 @@ export class PdfTools {
       const top = Math.min(y, source.baselineY - m.actualBoundingBoxAscent / precision);
       const bottom = Math.max(y + hh, source.baselineY + m.actualBoundingBoxDescent / precision);
       a.cover = [left - 0.5, top - 0.5, right - left + 1, bottom - top + 1];
+      if (source.rotation) {
+        a.rotation = source.rotation;
+        a.y = source.baselineY;
+        const angle = a.rotation * Math.PI / 180, cos = Math.cos(angle), sin = Math.sin(angle);
+        const from = -m.actualBoundingBoxLeft * a.scaleX / precision - 1;
+        const to = Math.max(source.width, m.actualBoundingBoxRight * a.scaleX / precision) + 1;
+        const above = -m.actualBoundingBoxAscent / precision - 1, below = m.actualBoundingBoxDescent / precision + 1;
+        a.coverPoints = [[from, above], [to, above], [to, below], [from, below]].map(([u, v]) => [source.x + u * cos - v * sin, source.baselineY + u * sin + v * cos]);
+        const xs = a.coverPoints.map(p => p[0]), ys = a.coverPoints.map(p => p[1]);
+        const cx = Math.min(...xs), cy = Math.min(...ys);
+        a.cover = [cx, cy, Math.max(...xs) - cx, Math.max(...ys) - cy];
+      }
     }
     this.add(pv.key, a, false);
-    if (source) {
-      // An inline marker measures the baseline of the actual CSS line box at this zoom.
-      const d = pv.annotLayer.querySelector(`[data-id="${a.id}"]`);
-      const marker = h('i', { style: { display: 'inline-block', width: '0', height: '0' } });
-      d.append(marker);
-      const box = marker.getBoundingClientRect();
-      const [, baseline] = this.app.toLocal({ clientX: box.left, clientY: box.top }, pv);
-      marker.remove();
-      a.baselineOffset = baseline - a.y;
-      a.y = source.baselineY - a.baselineOffset;
-      d.style.top = a.y * this.app.scale + 'px';
-    }
-    this.reopenTextEdit(pv, a.id);
+    if (source) this.alignTextBaseline(pv, a, source.baselineY, source.x);
+    this.reopenTextEdit(pv, a.id, offset);
   }
 
-  reopenTextEdit(pv, id) {
+  alignTextBaseline(pv, a, baselineY, baselineX = a.x) {
+    // An inline marker measures the first CSS line's baseline at the current zoom.
+    const d = pv.annotLayer.querySelector(`[data-id="${a.id}"]`);
+    const marker = h('i', { style: { display: 'inline-block', width: '0', height: '0' } });
+    d.prepend(marker);
+    const box = marker.getBoundingClientRect();
+    const [x, y] = this.app.toLocal({ clientX: box.left, clientY: box.top }, pv);
+    marker.remove();
+    const angle = (a.rotation || 0) * Math.PI / 180, cos = Math.cos(angle), sin = Math.sin(angle);
+    a.baselineOffset = (y - a.y) * cos - (x - a.x) * sin;
+    a.x = baselineX + a.baselineOffset * sin;
+    a.y = baselineY - a.baselineOffset * cos;
+    d.style.left = a.x * this.app.scale + 'px';
+    d.style.top = a.y * this.app.scale + 'px';
+  }
+
+  editParagraph(span, pv, clickedIndex, caretOffset, edits) {
+    const viewport = pv.page.getViewport({ scale: 1 });
+    const runs = [];
+    for (const element of span.closest('.textLayer').querySelectorAll('span[role=presentation]')) {
+      const run = this.app.textRuns.get(element);
+      if (!run?.item.str.trim() || run.item.dir !== 'ltr') continue;
+      const geometry = this.app.textRunGeometry(run.item, pv, viewport);
+      if (geometry?.width > 0) runs.push({ ...run, ...geometry, element });
+    }
+    const block = findParagraph(runs, clickedIndex);
+    if (!block) return false;
+    const blockRuns = block.lines.flatMap(line => line.runs);
+    if (blockRuns.length < 2) return false;
+    const indices = blockRuns.map(run => run.index);
+    if (edits.some(a => a.sourceIndices?.some(index => indices.includes(index)))) return false;
+    const legacy = edits.filter(a => indices.includes(a.sourceIndex));
+    const base = blockRuns.reduce((longest, run) => run.item.str.length > longest.item.str.length ? run : longest);
+    const fonts = new Map();
+    const fontFor = run => {
+      const name = run.item.fontName;
+      if (!fonts.has(name)) fonts.set(name, this.app.fontInfo(run.item, pv));
+      return fonts.get(name);
+    };
+    const font = fontFor(base);
+    const lineGap = block.lines.length > 1
+      ? (block.lines.at(-1).baselineY - block.lines[0].baselineY) / (block.lines.length - 1)
+      : base.size * 1.15;
+
+    const content = [];
+    let text = '';
+    let caret = 0;
+    let previous;
+    for (const run of blockRuns) {
+      const old = legacy.findLast(a => a.sourceIndex === run.index);
+      const original = old?.text ?? run.item.str;
+      const value = original.trim();
+      const sameLine = previous && Math.abs(run.baselineY - previous.baselineY) < base.size * 0.25;
+      const gap = previous ? run.x - previous.x - previous.width : 0;
+      if (text && value && (!sameLine || gap > base.size * 0.12 || /\s$/.test(previous.item.str) || /^\s/.test(run.item.str))) {
+        content.push({ text: ' ' });
+        text += ' ';
+      }
+      if (run.index === clickedIndex) caret = text.length + clamp(caretOffset - (original.length - original.trimStart().length), 0, value.length);
+      const runFont = fontFor(run);
+      const style = old || run.item.fontName !== base.item.fontName || Math.abs(run.size - base.size) > 0.05
+        ? { font: old?.font ?? runFont.std, css: old?.css ?? runFont.display, bold: old?.bold ?? runFont.bold,
+          italic: old?.italic ?? runFont.italic, sizeRatio: (old?.fontSize ?? run.size) / base.size }
+        : undefined;
+      if (value) { content.push({ text: value, style }); text += value; }
+      previous = run;
+    }
+
+    const covers = block.lines.map(line => {
+      const bounds = line.runs.flatMap(run => {
+        const r = run.element.getBoundingClientRect();
+        return [this.app.toLocal({ clientX: r.left, clientY: r.top }, pv), this.app.toLocal({ clientX: r.right, clientY: r.bottom }, pv)];
+      });
+      const xs = bounds.map(([x]) => x), ys = bounds.map(([,y]) => y);
+      return [Math.min(...xs) - 0.5, Math.min(...ys) - 0.5, Math.max(...xs) - Math.min(...xs) + 1, Math.max(...ys) - Math.min(...ys) + 1];
+    });
+    const [sx, sy, sw, sh] = covers.reduce((widest, cover) => cover[2] > widest[2] ? cover : widest);
+    const { fg, bg } = this.app.sampleColors(pv, sx + 0.5, sy + 0.5, sw - 1, sh - 1);
+    const width = block.right - block.left;
+    const alignedRight = block.lines.length >= 3 && block.lines.slice(0, -1).every(line => block.right - line.right < base.size * 0.5);
+    const annotation = {
+      type: 'text', edit: true, paragraph: true, sourceIndices: indices, text, runs: content,
+      x: block.left, y: block.lines[0].baselineY - base.size, w: width + 0.5, h: lineGap * block.lines.length,
+      covers, coverColor: bg, color: fg, opacity: 1, fontSize: base.size, lh: lineGap / base.size,
+      font: font.std, css: font.display, bold: font.bold, italic: font.italic,
+      indent: block.lines[0].left - block.left, align: alignedRight ? 'justify' : 'left', pad: 0, nowrap: false,
+    };
+    const measure = document.createElement('canvas').getContext('2d');
+    measure.font = textFontSpec(annotation, base.size * 16);
+    const measured = measure.measureText(base.item.str).width;
+    if (measured) annotation.scaleX = base.width * 16 / measured;
+
+    const previousAnnots = this.annots(pv.key).slice();
+    if (legacy.length) this.app.state.annots[pv.key] = previousAnnots.filter(a => !legacy.includes(a));
+    this.add(pv.key, annotation, false);
+    this.alignTextBaseline(pv, annotation, block.lines[0].baselineY);
+    this.reopenTextEdit(pv, annotation.id, caret, previousAnnots);
+    return true;
+  }
+
+  reopenTextEdit(pv, id, position, previousAnnots) {
     const a = this.find(pv.key, id);
     const d = pv.annotLayer?.querySelector(`.a-text[data-id="${CSS.escape(id)}"]`);
     if (!a || !d || d.isContentEditable) return;
     this.select(pv.key, id);
-    this.editText(pv, a, d);
+    this.editText(pv, a, d, position, previousAnnots);
   }
 
   finishTextEdit(pv) {
@@ -1061,21 +1274,50 @@ export class PdfTools {
     if (edit && (!pv || edit.pv === pv)) edit.finish();
   }
 
-  editText(pv, a, d) {
+  editText(pv, a, d, position, previousAnnots) {
     if (!d || d.isContentEditable) return;
     this.finishTextEdit();
     const s = this.app.scale;
     d.contentEditable = 'true'; d.style.pointerEvents = 'auto'; d.focus();
-    const range = document.createRange(); range.selectNodeContents(d); getSelection().removeAllRanges(); getSelection().addRange(range);
+    if (a.edit) setTextCaret(d, position);
+    else getSelection().selectAllChildren(d);
+    const draft = previousAnnots && JSON.stringify(a);
+    if (a.paragraph) {
+      d.setAttribute('role', 'textbox');
+      d.setAttribute('aria-multiline', 'true');
+      d.onpaste = (e) => {
+        e.preventDefault();
+        document.execCommand('insertText', false, e.clipboardData.getData('text/plain'));
+      };
+    }
     const finish = () => {
       if (this.activeTextEdit?.finish !== finish) return;
       this.activeTextEdit = null;
       a.text = d.innerText.replace(/\n$/, '');
+      if (draft && JSON.stringify(a) === draft) {
+        const remaining = this.annots(pv.key).filter(item => item !== a);
+        previousAnnots.forEach((item, i) => {
+          if (item.edit && a.sourceIndices?.includes(item.sourceIndex) && !remaining.includes(item)) remaining.splice(i, 0, item);
+        });
+        if (remaining.length) this.app.state.annots[pv.key] = remaining;
+        else delete this.app.state.annots[pv.key];
+        this.deselect();
+        this.render(pv);
+        this.app.syncDirty();
+        this.app.sidebarRefresh('annots');
+        return;
+      }
       d.contentEditable = 'false';
-      d.textContent = a.text;
+      d.onpaste = null;
+      if (a.paragraph) {
+        d.removeAttribute('role');
+        d.removeAttribute('aria-multiline');
+        a.runs = readParagraphRuns(d, a.text, a.runs);
+        renderParagraphText(d, a);
+      } else d.textContent = a.text;
       if (a.nowrap) { a.w = d.offsetWidth * (a.scaleX ?? 1) / s; a.h = d.offsetHeight / s; }
-      else a.h = Math.max(a.h, d.offsetHeight / s);
-      if (!a.text.trim() && !a.bg && !a.cover) this.remove(pv.key, a.id);
+      else a.h = d.offsetHeight / s;
+      if (!a.text.trim() && !a.bg && !a.edit && !a.cover) this.remove(pv.key, a.id);
       else {
         this.app.commit([pv.key], { render: false });
         this.drawSelection(pv);
@@ -1331,7 +1573,7 @@ function hitTest(a, x, y, r) {
     const t = r + (a.width || 2) / 2;
     return inBox(a.x, a.y, a.w, a.h, t) && !(x > a.x + t && x < a.x + a.w - t && y > a.y + t && y < a.y + a.h - t);
   }
-  if (a.cover) return false; // edited PDF text is never erased
+  if (a.cover || a.covers) return false; // edited PDF text is never erased
   return inBox(a.x, a.y, a.w, a.h);
 }
 function toolForAnnot(a) { return a.type === 'text' ? 'text' : a.type === 'ink' ? 'pen' : a.type; }

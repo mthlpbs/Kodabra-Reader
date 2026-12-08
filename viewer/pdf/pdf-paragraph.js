@@ -1,0 +1,154 @@
+// PDF text items describe positioned glyph runs. Group nearby runs before editing them as text.
+export function findParagraph(runs, selectedIndex) {
+  const rows = [];
+  for (const run of runs.sort((a, b) => a.baselineY - b.baselineY || a.x - b.x)) {
+    let row = rows.at(-1);
+    if (!row || run.baselineY - row.baselineY > Math.min(run.size, row.size) * 0.25) {
+      row = { baselineY: run.baselineY, size: run.size, runs: [] };
+      rows.push(row);
+    }
+    row.runs.push(run);
+  }
+
+  // A shared baseline can contain several columns or table cells.
+  for (const row of rows) row.runs.sort((a, b) => a.x - b.x);
+  const lines = rows.flatMap((row, index) => {
+    const neighbors = [rows[index - 1], rows[index + 1]].filter(Boolean);
+    const segments = [];
+    for (const run of row.runs) {
+      let line = segments.at(-1);
+      const gap = line ? run.x - line.right : 0;
+      const repeatedGap = gap > run.size * 0.85 && neighbors.some(other => {
+        const i = other.runs.findIndex(next => Math.abs(next.x - run.x) < run.size * 0.4);
+        if (i <= 0) return false;
+        const prev = other.runs[i - 1];
+        return other.runs[i].x - (prev.x + prev.width) > run.size * 0.85;
+      });
+      if (!line || gap > 1.65 * Math.max(run.size, line.size) || repeatedGap) {
+        line = { baselineY: run.baselineY, size: run.size, left: run.x, right: run.x, runs: [] };
+        segments.push(line);
+      }
+      line.runs.push(run);
+      line.right = Math.max(line.right, run.x + run.width);
+      line.size = Math.max(line.size, run.size);
+    }
+    return segments;
+  });
+  const selected = lines.find(line => line.runs.some(run => run.index === selectedIndex));
+  if (!selected) return null;
+
+  const sameColumn = line =>
+    Math.abs(line.left - selected.left) <= selected.size * 1.75 &&
+    line.right > selected.left && selected.right > line.left;
+  const column = lines.filter(sameColumn);
+  const textStyles = column.map(line => {
+    const counts = new Map();
+    for (const { item } of line.runs) counts.set(item.fontName, (counts.get(item.fontName) || 0) + item.str.trim().length);
+    const [font] = [...counts].reduce((largest, entry) => entry[1] > largest[1] ? entry : largest);
+    return { font, uniform: counts.size === 1 };
+  });
+
+  const advances = column.slice(1).map((second, index) => {
+    const first = column[index];
+    const size = Math.min(first.size, second.size);
+    const advance = second.baselineY - first.baselineY;
+    if (advance < size * 0.7 || advance > size * 1.65 || Math.abs(first.size - second.size) > size * 0.17) return null;
+    if (/^(?:[•●▪◦]|[-–—]\s|\(?\d+[.)]\s)/.test(second.runs.map(run => run.item.str).join('').trimStart())) return null;
+    if (second.left - first.left > size * 0.75) return null; // first-line indent of a new paragraph
+
+    const firstWidth = first.right - first.left;
+    const secondWidth = second.right - second.left;
+    const [firstStyle, secondStyle] = [textStyles[index], textStyles[index + 1]];
+    // A single-font short heading can have the same point size as the body.
+    if (firstStyle.font && secondStyle.font && firstStyle.font !== secondStyle.font &&
+      ((firstStyle.uniform && firstWidth < secondWidth * 0.75) || (secondStyle.uniform && secondWidth < firstWidth * 0.75))) return null;
+    const endsSentence = /[.!?。！？:]\s*$/.test(first.runs.at(-1).item.str);
+    if (endsSentence && firstWidth < secondWidth * 0.77) return null;
+    return { advance, size };
+  });
+
+  const together = (index) => {
+    const step = advances[index];
+    if (!step) return false;
+    const nearbyLeading = (direction) => {
+      let leading = 0;
+      for (let offset = 1; offset <= 3; offset++) {
+        const neighbor = advances[index + offset * direction];
+        if (!neighbor || Math.abs(neighbor.size - step.size) > step.size * 0.12) break;
+        leading = leading ? Math.min(leading, neighbor.advance) : neighbor.advance;
+      }
+      return leading;
+    };
+    // Compare the gap to local line spacing, since paragraph spacing can
+    // still be smaller than the point-size cutoff above.
+    const leading = Math.max(nearbyLeading(-1), nearbyLeading(1));
+    return !leading || step.advance <= leading + Math.max(step.size, leading) * 0.12;
+  };
+  let first = column.indexOf(selected);
+  let last = first;
+  while (together(first - 1)) first--;
+  while (together(last)) last++;
+  const paragraph = column.slice(first, last + 1);
+  const left = Math.min(...paragraph.map(line => line.left));
+  const right = Math.max(...paragraph.map(line => line.right));
+  return { lines: paragraph, left, right };
+}
+
+export function caretAtPoint(point, within) {
+  if (!point) return null;
+  const { clientX: x, clientY: y } = point;
+  const caret = document.caretPositionFromPoint?.(x, y);
+  const range = caret ? null : document.caretRangeFromPoint?.(x, y);
+  const node = caret?.offsetNode ?? range?.startContainer;
+  if (!node || !within.contains(node)) return null;
+  return { node, offset: caret?.offset ?? range.startOffset };
+}
+
+export function setTextCaret(editor, position) {
+  const selection = getSelection();
+  if (typeof position === 'number') {
+    const nodes = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+    for (let node; (node = nodes.nextNode());) {
+      if (position < node.length) { selection.collapse(node, position); return; }
+      position -= node.length;
+    }
+  } else {
+    const hit = caretAtPoint(position, editor);
+    if (hit) { selection.collapse(hit.node, hit.offset); return; }
+  }
+  selection.collapse(editor, editor.childNodes.length);
+}
+
+export function renderParagraphText(editor, annotation) {
+  const runs = annotation.runs || [{ text: annotation.text }];
+  editor.replaceChildren(...runs.map(({ text, style }, index) => {
+    if (!style) return document.createTextNode(text);
+    const span = document.createElement('span');
+    span.dataset.textRun = index;
+    span.textContent = text;
+    Object.assign(span.style, {
+      fontFamily: style.css.family,
+      fontSize: `${style.sizeRatio * 100}%`,
+      fontStyle: style.css.style,
+      fontWeight: style.css.weight,
+    });
+    return span;
+  }));
+}
+
+export function readParagraphRuns(editor, text, previous) {
+  if (!previous?.some(run => run.style)) return [{ text }];
+  const runs = [];
+  const nodes = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+  let cursor = 0;
+  for (let node; (node = nodes.nextNode());) {
+    const offset = text.indexOf(node.data, cursor);
+    if (offset < 0) continue;
+    if (offset > cursor) runs.push({ text: text.slice(cursor, offset) });
+    const span = node.parentElement.closest('[data-text-run]');
+    runs.push({ text: node.data, style: previous[span?.dataset.textRun]?.style });
+    cursor = offset + node.length;
+  }
+  if (cursor < text.length) runs.push({ text: text.slice(cursor) });
+  return runs;
+}

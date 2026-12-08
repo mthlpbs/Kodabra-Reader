@@ -99,8 +99,86 @@ export const PAGE_THEMES = [
   { id: 'black', label: 'Black', swatch: '#111113' },
 ];
 
+let activeFlyout;
+
+function closeMenuFlyout() {
+  if (!activeFlyout) return;
+  const { panel, trigger, leaveTimer } = activeFlyout;
+  activeFlyout = null;
+  clearTimeout(leaveTimer);
+  trigger.setAttribute('aria-expanded', 'false');
+  panel.hidden = true;
+}
+
+function menuFlyoutTrigger(menu, entry, run) {
+  const panel = $('#ctx-submenu');
+  const trigger = h('button', { class: 'menu-item menu-flyout-trigger', type: 'button', 'aria-expanded': 'false',
+    'aria-haspopup': 'menu', 'aria-controls': panel.id,
+    html: `${icon(entry.icon || 'more')}<span>${esc(entry.label)}</span><span class="menu-flyout-caret" aria-hidden="true">${icon('right')}</span>` });
+  const cancelLeave = () => {
+    if (activeFlyout?.trigger === trigger) clearTimeout(activeFlyout.leaveTimer);
+  };
+  const leave = () => {
+    if (activeFlyout?.trigger !== trigger || panel.contains(document.activeElement)) return;
+    cancelLeave();
+    activeFlyout.leaveTimer = setTimeout(closeMenuFlyout, 180);
+  };
+  const open = (focus = false) => {
+    cancelLeave();
+    if (activeFlyout?.trigger !== trigger) {
+      closeMenuFlyout();
+      activeFlyout = { panel, trigger };
+      panel.replaceChildren(...entry.items.map(choice => h('button', {
+        type: 'button', role: 'menuitem', tabindex: '-1', onclick: () => run(choice.run),
+      }, choice.label)));
+      panel.setAttribute('aria-label', entry.label);
+      panel.hidden = false;
+      trigger.setAttribute('aria-expanded', 'true');
+
+      const margin = 6, gap = 4;
+      const right = menu.offsetLeft + menu.offsetWidth + gap;
+      const left = menu.offsetLeft - gap - panel.offsetWidth;
+      const flip = right + panel.offsetWidth > innerWidth - margin && (left >= margin || menu.offsetLeft > innerWidth - right);
+      const x = Math.min(Math.max(margin, flip ? left : right), Math.max(margin, innerWidth - panel.offsetWidth - margin));
+      const y = Math.min(Math.max(margin, trigger.getBoundingClientRect().top - panel.clientTop - 5),
+        Math.max(margin, innerHeight - panel.offsetHeight - margin));
+      panel.style.left = `${Math.round(x)}px`;
+      panel.style.top = `${Math.round(y)}px`;
+      panel.onpointerenter = cancelLeave;
+      panel.onpointerleave = leave;
+      panel.onfocusout = (e) => { if (!panel.contains(e.relatedTarget) && e.relatedTarget !== trigger) closeMenuFlyout(); };
+      panel.onkeydown = (e) => {
+        const options = [...panel.children];
+        const index = options.indexOf(document.activeElement);
+        if (e.key === 'Escape' || e.key === 'ArrowLeft') {
+          closeMenuFlyout();
+          trigger.focus();
+        } else if (e.key === 'ArrowDown') options[(index + 1) % options.length]?.focus();
+        else if (e.key === 'ArrowUp') options[(index + options.length - 1) % options.length]?.focus();
+        else if (e.key === 'Home') options[0]?.focus();
+        else if (e.key === 'End') options.at(-1)?.focus();
+        else return;
+        e.preventDefault();
+        e.stopPropagation();
+      };
+    }
+    if (focus) panel.firstElementChild?.focus();
+  };
+  trigger.onpointerenter = (e) => { if (e.pointerType !== 'touch') open(); };
+  trigger.onpointerleave = leave;
+  trigger.onclick = (e) => open(e.detail === 0);
+  trigger.onkeydown = (e) => {
+    if (e.key !== 'ArrowRight' && e.key !== 'ArrowDown') return;
+    e.preventDefault();
+    e.stopPropagation();
+    open(true);
+  };
+  return trigger;
+}
+
 export function showMenu(x, y, items) {
   const m = $('#ctx-menu');
+  closeMenuFlyout();
   m.className = 'menu';
   // remember the text selection so menu actions (highlight, translate…) still see it after the click
   const sel = getSelection();
@@ -115,6 +193,10 @@ export function showMenu(x, y, items) {
     if (it === '-') { m.append(h('hr')); continue; }
     if (it.node) { m.append(it.node); continue; }
     if (it.heading) { m.append(h('div', { class: 'menu-h' }, it.heading)); continue; }
+    if (it.items) {
+      m.append(menuFlyoutTrigger(m, it, run));
+      continue;
+    }
     if (it.colors) {
       const row = h('div', { class: 'colors' });
       if (it.label) row.append(h('span', { class: 'colors-lbl' }, it.label));
@@ -152,18 +234,19 @@ export function showMenu(x, y, items) {
   m.style.transformOrigin = `${oy} ${ox}`;
   m.style.animation = 'none'; void m.offsetWidth; m.style.animation = '';
 }
-export function hideMenu() { const m = $('#ctx-menu'); if (m) m.hidden = true; }
-{
-  const m = document.getElementById('ctx-menu');
-  if (m) {
-    // clicks inside the menu must not steal focus, clear the selection, or reach the page underneath
-    // keep the page selection, but let sliders, font lists, and size fields take focus
-    m.addEventListener('mousedown', (e) => { if (!e.target.closest('input, select, textarea')) e.preventDefault(); });
-    m.addEventListener('pointerdown', (e) => e.stopPropagation());
-    m.addEventListener('contextmenu', (e) => e.preventDefault());
-  }
+export function hideMenu() {
+  closeMenuFlyout();
+  const m = $('#ctx-menu');
+  if (m) m.hidden = true;
 }
-const menuFloat = (e) => e.target.closest?.('#ctx-menu, .cp-float, .ls-menu, .size-float');
+for (const m of document.querySelectorAll('#ctx-menu, #ctx-submenu')) {
+  // Preserve the page selection while still allowing edits in menu fields.
+  m.addEventListener('mousedown', (e) => { if (!e.target.closest('input, select, textarea')) e.preventDefault(); });
+  m.addEventListener('pointerdown', (e) => e.stopPropagation());
+  m.addEventListener('contextmenu', (e) => e.preventDefault());
+}
+$('#ctx-menu')?.addEventListener('scroll', closeMenuFlyout);
+const menuFloat = (e) => e.target.closest?.('#ctx-menu, #ctx-submenu, .cp-float, .ls-menu, .size-float');
 addEventListener('pointerdown', (e) => { if (!menuFloat(e)) hideMenu(); }, true);
 addEventListener('keydown', (e) => { if (e.key === 'Escape') hideMenu(); });
 addEventListener('blur', hideMenu);

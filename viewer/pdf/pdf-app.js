@@ -2,6 +2,22 @@
 import { $, $$, h, icon, ib, esc, uid, clamp, toast, loading, modal, prompt, pickFile, readAsDataURL, downloadBlob, showMenu, selectionMenu, TTS, speakButton, Library, PAGE_THEMES, startLens, formatIconUrl, openSettingsPopup } from '../util.js';
 import { PdfTools, bbox } from './pdf-tools.js';
 import { buildPdf } from './pdf-export.js';
+import { collectGraphics, graphicAt, graphicAsset, graphicBounds, graphicsSvg, renderGraphicRegion } from './pdf-graphics.js';
+import { outlineLabelAt, readOutlineLabel } from './pdf-outline-text.js';
+import { findTables, tableBorderAt, tableMarkdown } from './pdf-table.js';
+import { imageCanvas, imageCopyMenu } from './pdf-image-copy.js';
+
+const VECTOR_TOOLS = new Set(['select', 'edittext']);
+
+function containsGraphic(bounds, item, pad = 0) {
+  return item.x >= bounds.x - pad && item.y >= bounds.y - pad &&
+    item.x + item.w <= bounds.x + bounds.w + pad && item.y + item.h <= bounds.y + bounds.h + pad;
+}
+
+function isSvgVector(graphic) {
+  const a = graphic.asset || graphic;
+  return a.kind === 'vector' && !a.src && (!a.fillRule || !!a.fill) && (!a.strokeWidth || !!a.stroke);
+}
 
 let pdfjsLib;
 async function loadPdfJs() {
@@ -81,6 +97,8 @@ class PdfApp {
     this.ctx = ctx; this.ui = ctx.ui;
     this.state = { docs: [], pages: [], annots: {}, forms: {} };
     this.views = new Map();
+    this.graphicRequest = 0;
+    this.graphicSelection = new Map();
     this.scale = 1; this.zoomMode = 'auto';
     this.reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
     this.history = []; this.hIndex = -1; this.dirty = false;
@@ -235,46 +253,132 @@ class PdfApp {
       }, 10);
     });
     this.scrollEl.addEventListener('click', (e) => {
-      if (this.tools.tool !== 'edittext') return;
+      if (!VECTOR_TOOLS.has(this.tools.tool) || this.vectorDragClick || e.target.closest('input, textarea, select, [contenteditable=true]')) return;
       const pv = this.views.get(e.target.closest('.pdf-page')?.dataset.key);
-      if (!pv) return;
+      if (!pv) { this.clearGraphic(); return; }
+      const multi = e.shiftKey || e.ctrlKey || e.metaKey;
+      if (this.tools.tool === 'select' && !multi) {
+        const request = this.clearGraphic();
+        if (this.editableSpanAt(pv, e)) return;
+        this.tableAtPoint(pv, this.toLocal(e, pv)).then(table => {
+          if (table && request === this.graphicRequest && this.views.get(pv.key) === pv) this.addGraphicSelection(pv, table, false);
+        }).catch(() => {});
+        return;
+      }
       const replacement = e.target.closest('.a-text.is-edit');
-      if (replacement) { this.tools.reopenTextEdit(pv, replacement.dataset.id); return; }
-      const span = e.target.closest('.textLayer span');
+      if (replacement && !multi) {
+        this.clearGraphic();
+        this.tools.reopenTextEdit(pv, replacement.dataset.id, e);
+        const ann = this.tools.find(pv.key, replacement.dataset.id);
+        if (ann?.type === 'text') this.showVectorTextMenu(pv, ann, e);
+        return;
+      }
+      if (replacement && multi) { this.selectGraphicAt(pv, e, true); return; }
+      const span = this.editableSpanAt(pv, e);
       const run = this.textRuns.get(span);
-      if (run?.item?.str.trim()) this.tools.editExistingSpan(span, pv, run);
+      if (run && !multi) { this.editPdfText(pv, span, run, e); return; }
+      this.selectGraphicAt(pv, e, multi, span);
+    });
+    this.scrollEl.addEventListener('dblclick', async (e) => {
+      if (this.tools.tool !== 'edittext' || this.vectorDragClick || e.target.closest('input, textarea, select, [contenteditable=true]')) return;
+      const pv = this.views.get(e.target.closest('.pdf-page')?.dataset.key);
+      if (!pv || this.editableSpanAt(pv, e)) return;
+      const request = this.graphicRequest;
+      const graphic = await this.graphicAtPoint(pv, e).catch(() => null);
+      if (graphic && graphic.kind !== 'text' && graphic.kind !== 'vector' && request === this.graphicRequest && this.views.get(pv.key) === pv) this.editGraphic(pv, graphic);
     });
     // context menu
     this.scrollEl.addEventListener('contextmenu', (e) => {
       const edited = e.target.closest('.a-text.is-edit');
       const plainText = edited && this.tools.tool === 'select' && !edited.isContentEditable;
-      if (!plainText && e.target.closest('[data-id], input, textarea, select, [contenteditable=true]')) return;
+      if (!plainText && e.target.closest('input, textarea, select, [contenteditable=true], [data-id]:not(.a-graphic-item, .a-text.is-edit)')) return;
+      const editing = this.tools.tool === 'edittext';
       const text = getSelection().toString().trim();
-      if (text && e.target.closest('.pdf-page')) { e.preventDefault(); this.tools.selectionContext(e, text); return; }
+      if (!editing && text && e.target.closest('.pdf-page')) { e.preventDefault(); this.tools.selectionContext(e, text); return; }
       const pageEl = e.target.closest('.pdf-page'); if (!pageEl) return;
       e.preventDefault();
       const pv = this.views.get(pageEl.dataset.key); if (!pv) return;
       const pt = this.toLocal(e, pv);
       const pageItems = this.pageMenuItems(pv, pt, e);
-      this.imageAt(pv, pt).then((img) => {
-        if (!img) { showMenu(e.clientX, e.clientY, pageItems); return; }
-        showMenu(e.clientX, e.clientY, [
-          { icon: 'copy', label: 'Copy', run: () => this.copyPageImage(pv, img) },
-          { icon: 'copy', label: 'Cut', run: () => this.cutPageImage(pv, img) },
-          { icon: 'image', label: 'Replace image…', run: () => this.replacePageImage(pv, img) },
-          { icon: 'cursor', label: 'Change position', run: () => this.liftPageImage(pv, img) },
-          { icon: 'copy', label: 'Duplicate', run: () => this.duplicatePageImage(pv, img) },
-          { icon: 'trash', label: 'Delete', run: () => { this.coverPageImage(pv, img, true); } },
-          '-',
-          ...pageItems,
-        ]);
-      }).catch(() => showMenu(e.clientX, e.clientY, pageItems));
+      if (editing || this.tools.tool === 'select') {
+        this.openGraphicMenu(pv, e, pageItems, editing);
+        return;
+      }
+      const request = ++this.graphicRequest;
+      this.findGraphic(pv, pt, true).catch(() => null).then((graphic) => {
+        if (request !== this.graphicRequest || this.views.get(pv.key) !== pv) return;
+        const items = graphic ? [...this.imageMenuItems(pv, graphic), '-', ...pageItems] : pageItems;
+        showMenu(e.clientX, e.clientY, items);
+      });
     });
     addEventListener('keydown', this.onKey = (e) => this.key(e));
+    this.installVectorMarquee();
     this.installTextSelection();
     this.ro = new ResizeObserver(() => this.onResize());
     this.ro.observe(this.scrollEl);
     this.watchPixelRatio();
+  }
+
+  installVectorMarquee() {
+    const scroll = this.scrollEl;
+    scroll.addEventListener('pointerdown', (e) => {
+      this.vectorDragClick = false;
+      if (e.button !== 0 || !e.isPrimary || e.pointerType === 'touch' || !VECTOR_TOOLS.has(this.tools.tool)) return;
+      const target = e.target;
+      if (target.closest('.gh, .sel-box, .draw-capture, button, input, textarea, select, a, [contenteditable=true]')) return;
+      const explicit = e.shiftKey || e.ctrlKey || e.metaKey;
+      const nativeText = target.closest('.textLayer span[role=presentation], .a-text');
+      if (!explicit && nativeText) {
+        if (this.tools.tool === 'select' && this.graphicSelection.size) this.clearGraphic();
+        return;
+      }
+      if (target.closest('[data-id]:not(.a-graphic-item, .a-text.is-edit)')) return;
+      const pv = this.views.get(target.closest('.pdf-page')?.dataset.key);
+      if (!pv || pv.entry.src < 0) return;
+      this.vectorPress = { pv, tool: this.tools.tool, pointerId: e.pointerId, start: this.toLocal(e, pv), clientX: e.clientX, clientY: e.clientY };
+      if (explicit && !nativeText) e.preventDefault();
+    }, true);
+    scroll.addEventListener('pointermove', (e) => {
+      const drag = this.vectorPress;
+      if (drag?.pointerId !== e.pointerId) return;
+      const { pv, tool, start } = drag;
+      if (this.tools.tool !== tool || this.views.get(pv.key) !== pv) { this.cancelVectorMarquee(); return; }
+      if (!drag.frame) {
+        if (Math.hypot(e.clientX - drag.clientX, e.clientY - drag.clientY) < 5) return;
+        this.clearGraphic();
+        this.vectorDragClick = true;
+        getSelection().removeAllRanges();
+        drag.frame = h('div', { class: 'pdf-graphic-selection pdf-vector-marquee', 'aria-hidden': 'true' });
+        pv.inner.append(drag.frame);
+        scroll.setPointerCapture(e.pointerId);
+      }
+      const [px, py] = this.toLocal(e, pv);
+      const x = clamp(px, 0, pv.bw), y = clamp(py, 0, pv.bh);
+      drag.box = { x: Math.min(x, start[0]), y: Math.min(y, start[1]), w: Math.abs(x - start[0]), h: Math.abs(y - start[1]) };
+      this.paintGraphicBounds(drag.frame, drag.box);
+      e.preventDefault();
+    });
+    scroll.addEventListener('pointerup', (e) => {
+      const drag = this.vectorPress;
+      if (drag?.pointerId !== e.pointerId) return;
+      this.cancelVectorMarquee();
+      if (!drag.box) return;
+      const promise = this.selectGraphicsIn(drag.pv, drag.box);
+      this.vectorPending = promise;
+      promise.finally(() => { if (this.vectorPending === promise) this.vectorPending = null; });
+    });
+    const cancel = (e) => { if (this.vectorPress?.pointerId === e.pointerId) this.cancelVectorMarquee(); };
+    scroll.addEventListener('pointercancel', cancel);
+    scroll.addEventListener('lostpointercapture', cancel);
+    scroll.addEventListener('pointerleave', () => { if (!this.vectorPress?.frame) this.cancelVectorMarquee(); });
+  }
+
+  cancelVectorMarquee() {
+    const drag = this.vectorPress;
+    this.vectorPress = null;
+    if (!drag) return;
+    drag.frame?.remove();
+    if (this.scrollEl.hasPointerCapture(drag.pointerId)) this.scrollEl.releasePointerCapture(drag.pointerId);
   }
 
   installTextSelection() {
@@ -319,7 +423,7 @@ class PdfApp {
     this.scrollEl.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       resetLayer();
-      this.dragSelecting = !!e.target.closest('.textLayer') && !this.scrollEl.classList.contains('hand');
+      this.dragSelecting = !this.vectorPress && !!e.target.closest('.textLayer') && !this.scrollEl.classList.contains('hand');
       if (!this.dragSelecting) return;
       startScrollTop = this.scrollEl.scrollTop;
       if (this.textRuns.has(e.target)) moveEnd(e.target, false);
@@ -344,7 +448,8 @@ class PdfApp {
   key(e) {
     if (e.target.closest?.('input,textarea,select,[contenteditable=true]')) return;
     const k = e.key.toLowerCase(), c = e.ctrlKey || e.metaKey;
-    if (c && k === 'z' && !e.shiftKey) { e.preventDefault(); this.undo(); }
+    if (e.key === 'Escape') { this.cancelVectorMarquee(); this.clearGraphic(); }
+    else if (c && k === 'z' && !e.shiftKey) { e.preventDefault(); this.undo(); }
     else if (c && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); this.redo(); }
     else if (c && k === 's') { e.preventDefault(); this.save(); }
     else if (c && k === 'p') { e.preventDefault(); this.print(); }
@@ -392,6 +497,8 @@ class PdfApp {
   }
   layout(focus) {
     this.finishZoom();
+    this.cancelVectorMarquee();
+    this.clearGraphic();
     const anchor = this.captureScroll();
     const keepPage = this.cur || 0;
     this.io?.disconnect();
@@ -791,12 +898,12 @@ class PdfApp {
     else family = generic;
     return { std: mono ? 'Courier' : serif ? 'Times' : 'Helvetica', bold, italic, display: { family, weight: sys ? weight : (f?.data ? 'normal' : weight), style: sys || !f?.data ? style : 'normal' } };
   }
-  textRunGeometry(item, pv) {
-    const viewport = pv.page.getViewport({ scale: 1 });
+  textRunGeometry(item, pv, viewport = pv.page.getViewport({ scale: 1 }), allowRotation = false) {
     const [xx, xy, yx, yy, x, baselineY] = pdfjsLib.Util.transform(viewport.transform, item.transform);
     const size = Math.hypot(yx, yy);
-    if (xx <= 0 || Math.abs(xy) > 0.001 || item.dir === 'ttb' || !size) return null;
-    return { x, baselineY, size, width: item.width * viewport.userUnit };
+    if (item.dir === 'ttb' || !size || (!allowRotation && (xx <= 0 || Math.abs(xy) > 0.001))) return null;
+    const rotation = Math.abs(xy) > 0.001 || xx < 0 ? Math.atan2(xy, xx) * 180 / Math.PI : 0;
+    return { x, baselineY, size, width: item.width * viewport.userUnit, rotation };
   }
   /** Find the text colour and the real background behind a text box (base units).
    *  The background is read from a thin ring of pixels just OUTSIDE the text, so glyph pixels
@@ -839,7 +946,7 @@ class PdfApp {
       { icon: 'note', label: 'Add note here', run: () => { const n = this.tools.add(pv.key, { type: 'note', x: pt[0], y: pt[1], text: '', color: '#ffd400' }); this.tools.openNote(pv, n); } },
       { icon: 'text', label: 'Add text here', run: () => { this.tools.setTool('text').then(() => this.tools.drawStart({ button: 0, preventDefault() {}, clientX: e.clientX, clientY: e.clientY }, pv, null)); } },
       { icon: 'speak', label: 'Read this page aloud', run: () => this.readAloud(idx) },
-      { icon: 'image', label: 'Copy page as image', run: () => this.copyPageBitmap(pv) },
+      imageCopyMenu('Copy page as image', async () => ({ canvas: await this.pageImageCanvas(pv) })),
       '-',
       { icon: 'rotate', label: 'Rotate page', run: () => this.rotatePages([pv.key]) },
       { icon: 'page-plus', label: 'Insert blank page after', run: () => this.insertBlank(idx) },
@@ -847,66 +954,767 @@ class PdfApp {
     ];
   }
 
-  /** Pictures painted into the page (not ones the user inserted). Smallest box under the point wins. */
-  async imageAt(pv, pt) {
-    const list = await this.pageImages(pv);
-    let best = null, bestArea = Infinity;
-    for (const im of list) {
-      if (pt[0] < im.x - 3 || pt[1] < im.y - 3 || pt[0] > im.x + im.w + 3 || pt[1] > im.y + im.h + 3) continue;
-      const area = im.w * im.h;
-      if (area < bestArea) { best = im; bestArea = area; }
-    }
-    return best;
+  async graphicData(pv) {
+    if (pv.entry.src < 0) return { graphics: [] };
+    pv.graphics ??= (async () => {
+      const page = pv.page || (pv.page = await this.getPage(pv.entry));
+      const { pdf } = this.state.docs[pv.entry.src];
+      const [ops, config] = await Promise.all([
+        page.getOperatorList({ annotationMode: pdfjsLib.AnnotationMode.DISABLE }),
+        pdf.getOptionalContentConfig(),
+      ]);
+      return { ops, graphics: collectGraphics(ops, page.getViewport({ scale: 1 }), pdfjsLib, config) };
+    })().catch((error) => { pv.graphics = null; throw error; });
+    return pv.graphics;
   }
 
-  async pageImages(pv) {
-    if (pv.entry.src < 0) return [];
-    const page = pv.page || (pv.page = await this.getPage(pv.entry));
-    if (!page) return [];
-    if (pv._images) return pv._images;
-    const op = await page.getOperatorList();
-    const OPS = pdfjsLib.OPS;
-    const vp = page.getViewport({ scale: 1 });
-    const mul = (m, n) => [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3], m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]];
-    const stack = [];
-    let ctm = [1, 0, 0, 1, 0, 0];
-    const push = (m) => { stack.push(ctm); if (m && m.length === 6) ctm = mul(ctm, m); else ctm = ctm.slice(); };
-    const pop = () => { ctm = stack.pop() || [1, 0, 0, 1, 0, 0]; };
-    const list = [];
-    const fns = op.fnArray, args = op.argsArray;
-    const paint = new Set([OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintImageMaskXObject, OPS.paintImageXObjectRepeat, OPS.paintImageMaskXObjectRepeat]);
-    for (let i = 0; i < fns.length; i++) {
-      const fn = fns[i], a = args[i] || [];
-      if (fn === OPS.save) stack.push(ctm.slice());
-      else if (fn === OPS.restore) pop();
-      else if (fn === OPS.transform && a.length === 6) ctm = mul(ctm, a);
-      else if (fn === OPS.paintFormXObjectBegin) push(a[0]);
-      else if (fn === OPS.paintFormXObjectEnd) pop();
-      else if (fn === OPS.beginGroup) push(a[0]?.matrix);
-      else if (fn === OPS.endGroup) pop();
-      else if (fn === OPS.beginAnnotation) push(null);
-      else if (fn === OPS.endAnnotation) pop();
-      else if (paint.has(fn)) {
-        const box = pdfImageBox(ctm, vp);
-        if (box.w < 8 || box.h < 8) continue;
-        const raw = a[0];
-        list.push({ ...box, name: typeof raw === 'string' || typeof raw === 'number' ? raw : null, inline: raw && typeof raw === 'object' ? raw : null });
+  async findGraphic(pv, pt, imagesOnly = false) {
+    const graphics = await this.visibleGraphics(pv);
+    this.hitContext ??= document.createElement('canvas').getContext('2d');
+    return graphicAt(graphics, pt, this.hitContext, imagesOnly);
+  }
+
+  async visibleGraphics(pv) {
+    const { graphics } = await this.graphicData(pv);
+    const hidden = this.hiddenGraphicIds(pv);
+    return hidden.size ? graphics.filter(g => !hidden.has(g.id)) : graphics;
+  }
+
+  async svgVectors(pv) {
+    const originals = await this.visibleGraphics(pv);
+    const edited = this.tools.annots(pv.key).filter(a => a.type === 'graphic-object' && a.asset?.kind === 'vector')
+      .map(a => ({ ...a, kind: 'vector', stored: true }));
+    return [...originals, ...edited].filter(isSvgVector);
+  }
+
+  async pageTables(pv, vectors) {
+    const annots = this.tools.annots(pv.key);
+    const key = annots.filter(a => a.type === 'graphic-object' || a.type === 'table-layout')
+      .map(a => [a.id, a.x, a.y, a.w, a.h, a.asset?.strokeWidth, a.asset?.fillRule].join(':')).join(',');
+    if (pv.tables?.key === key) return pv.tables.value;
+    const value = findTables(vectors || await this.svgVectors(pv));
+    pv.tables = { key, value };
+    return value;
+  }
+
+  async tableAtPoint(pv, pt) {
+    return tableBorderAt(await this.pageTables(pv), pt, Math.max(0.75, 3 / this.scale));
+  }
+
+  hiddenTableText(pv) {
+    return new Set(this.tools.annots(pv.key).flatMap(a => a.type === 'table-layout' ? a.sourceIndices : []));
+  }
+
+  isVectorLabel(pv, label, vectors, tables = []) {
+    if (label.kind !== 'text') return false;
+    if (label.outline || label.annotation?.outlineIds?.length) return true;
+    return tables.some(t => containsGraphic(t, label, 1)) || vectors.some(g => g.w < pv.bw * 0.97 && g.h < pv.bh * 0.97 && g.h <= label.h * 6 && containsGraphic(g, label, 1));
+  }
+
+  async selectGraphicsIn(pv, box) {
+    const request = this.graphicRequest;
+    const vectors = await this.svgVectors(pv).catch(() => []);
+    const tables = await this.pageTables(pv, vectors);
+    if (request !== this.graphicRequest || this.views.get(pv.key) !== pv) return;
+    const selectedTables = tables.filter(t => containsGraphic(box, t, 0.5));
+    const members = new Set(selectedTables.flatMap(t => t.members.map(g => g.id)));
+    const selected = [...selectedTables, ...vectors.filter(g => !members.has(g.id) && containsGraphic(box, g, 0.5))];
+    for (const span of pv.inner.querySelectorAll('.textLayer span[role=presentation]')) {
+      const label = this.textGraphic(pv, span);
+      if (label && !selectedTables.some(t => containsGraphic(t, label, 1)) && containsGraphic(box, label, 0.5) && this.isVectorLabel(pv, label, vectors, tables)) selected.push(label);
+    }
+    for (const a of this.tools.annots(pv.key)) {
+      if (a.type !== 'text' || !a.edit) continue;
+      const label = this.editedTextGraphic(a);
+      if (!selectedTables.some(t => containsGraphic(t, label, 1)) && containsGraphic(box, label, 0.5) && this.isVectorLabel(pv, label, vectors, tables)) selected.push(label);
+    }
+    for (const item of selected) this.addGraphicSelection(pv, item, false);
+  }
+
+  graphicSelectionAt(pv, [x, y]) {
+    if (this.graphicPage !== pv.key || !this.graphicSelection.size) return [];
+    const items = [...this.graphicSelection.values()].map(({ graphic }) => graphic);
+    return containsGraphic(graphicBounds(items), { x, y, w: 0, h: 0 }, 3 / this.scale) ? items : [];
+  }
+
+  hiddenGraphicIds(pv) {
+    return new Set([...this.graphicChanges(pv).keys(), ...this.tools.annots(pv.key).flatMap(a => a.outlineIds || a.sourceGraphicIds || [])]);
+  }
+
+  clearGraphic() {
+    for (const { outline } of this.graphicSelection.values()) outline.remove();
+    this.graphicSelection.clear();
+    this.graphicPage = null;
+    return ++this.graphicRequest;
+  }
+
+  editableSpanAt(pv, point) {
+    const hidden = this.hiddenTableText(pv);
+    const direct = point.target?.closest('.textLayer span[role=presentation]');
+    const directRun = this.textRuns.get(direct);
+    if (directRun?.item.str.trim() && !hidden.has(directRun.index)) return direct;
+    // Links and tight diagram labels can leave the native span outside the hit target.
+    let found, area = Infinity;
+    for (const span of pv.inner.querySelectorAll('.textLayer span[role=presentation]')) {
+      const run = this.textRuns.get(span);
+      if (!run?.item.str.trim() || hidden.has(run.index)) continue;
+      const r = span.getBoundingClientRect();
+      if (point.clientX < r.left - 2 || point.clientX > r.right + 2 || point.clientY < r.top - 2 || point.clientY > r.bottom + 2) continue;
+      if (r.width * r.height < area) { found = span; area = r.width * r.height; }
+    }
+    return found;
+  }
+
+  textGraphic(pv, span) {
+    const run = this.textRuns.get(span);
+    if (!run?.item.str.trim() || span.classList.contains('covered-table-text')) return null;
+    const source = run && this.textRunGeometry(run.item, pv, undefined, true);
+    if (!source?.width) return null;
+    const r = span.getBoundingClientRect();
+    const [x1, y1] = this.toLocal({ clientX: r.left, clientY: r.top }, pv);
+    const [x2, y2] = this.toLocal({ clientX: r.right, clientY: r.bottom }, pv);
+    return { id: `text:${run.index}`, kind: 'text', x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x1 - x2), h: Math.abs(y1 - y2), span, run, source };
+  }
+
+  async editPdfText(pv, span, run, point) {
+    const request = this.clearGraphic();
+    const label = this.textGraphic(pv, span);
+    const [graphic, tables] = label ? await Promise.all([
+      this.findGraphic(pv, [label.x + label.w / 2, label.y + label.h / 2]).catch(() => null), this.pageTables(pv).catch(() => []),
+    ]) : [null, []];
+    if (request !== this.graphicRequest || !span.isConnected || this.tools.tool !== 'edittext') return;
+    const inside = !!label && !!graphic && label.x >= graphic.x - 1 && label.y >= graphic.y - 1 &&
+      label.x + label.w <= graphic.x + graphic.w + 1 && label.y + label.h <= graphic.y + graphic.h + 1;
+    const tableCell = !!label && tables.some(t => containsGraphic(t, label, 1));
+    const single = !!label?.source.rotation || tableCell ||
+      (!!graphic && graphic.w < pv.bw * 0.97 && graphic.h < pv.bh * 0.97 && inside);
+    this.tools.editExistingSpan(span, pv, run, point, single);
+    if (!tableCell && graphic?.kind === 'vector' && inside) this.tools.openSelectedTextMenu(pv, point);
+  }
+
+  async vectorUnder(pv, box) {
+    const covers = (g) => g && box.x >= g.x - 1 && box.y >= g.y - 1 && box.x + box.w <= g.x + g.w + 1 && box.y + box.h <= g.y + g.h + 1;
+    const stored = [...this.tools.annots(pv.key)].reverse().find((a) => a.type === 'graphic-object' && a.asset?.kind === 'vector' && covers(a));
+    if (stored) return stored;
+    const graphic = await this.findGraphic(pv, [box.x + box.w / 2, box.y + box.h / 2]).catch(() => null);
+    return graphic?.kind === 'vector' && covers(graphic) ? graphic : null;
+  }
+
+  async showVectorTextMenu(pv, box, point) {
+    const request = this.graphicRequest;
+    if (box.tableId || (await this.pageTables(pv).catch(() => [])).some(t => containsGraphic(t, box, 1))) return;
+    const graphic = await this.vectorUnder(pv, box);
+    if (!graphic || request !== this.graphicRequest || this.views.get(pv.key) !== pv || this.tools.tool !== 'edittext') return;
+    this.tools.openSelectedTextMenu(pv, point);
+  }
+
+  async graphicAtPoint(pv, point, span) {
+    const replacement = point.target?.closest('.a-text.is-edit');
+    const label = replacement && this.tools.find(pv.key, replacement.dataset.id);
+    if (label) return this.editedTextGraphic(label);
+    if (span) return this.textGraphic(pv, span);
+    const id = point.target?.closest('.a-graphic-item')?.dataset.id;
+    const edited = id && this.tools.find(pv.key, id);
+    const pt = this.toLocal(point, pv);
+    const table = await this.tableAtPoint(pv, pt);
+    if (table) return table;
+    const graphics = await this.visibleGraphics(pv);
+    const candidate = outlineLabelAt(graphics, pt);
+    if (candidate) {
+      const label = await this.readOutlinedGraphic(pv, candidate);
+      if (label) return { ...label, outline: true };
+    }
+    if (edited?.asset) return { ...edited, kind: edited.asset.kind, stored: true };
+    this.hitContext ??= document.createElement('canvas').getContext('2d');
+    return graphicAt(graphics, pt, this.hitContext);
+  }
+
+  readOutlinedGraphic(pv, candidate) {
+    pv.outlineText ??= new Map();
+    if (!pv.outlineText.has(candidate.id)) pv.outlineText.set(candidate.id, readOutlineLabel(candidate).catch(error => {
+      console.warn('Could not read outlined PDF text', error);
+      return null;
+    }));
+    return pv.outlineText.get(candidate.id);
+  }
+
+  async editOutlinedLabel(pv, label, point) {
+    const request = this.clearGraphic();
+    const { ops } = await this.graphicData(pv);
+    const x = Math.max(0, label.x - 1), y = Math.max(0, label.y - 1);
+    const box = { x, y, w: Math.min(pv.bw, label.x + label.w + 1) - x, h: Math.min(pv.bh, label.y + label.h + 1) - y };
+    const hidden = this.hiddenGraphicIds(pv);
+    for (const id of label.ids) hidden.add(id);
+    let src;
+    try { src = await renderGraphicRegion(pv.page, ops, box, pdfjsLib, hidden); }
+    catch { /* Fall back to the text editor's solid background cover. */ }
+    if (request !== this.graphicRequest || this.views.get(pv.key) !== pv || this.tools.tool !== 'edittext') return;
+    this.tools.editOutlinedLabel(pv, label, point, src ? { ...box, src } : null);
+  }
+
+  editedTextGraphic(annotation) {
+    const { id, x, y, w, h } = annotation;
+    return { id: `edited:${id}`, kind: 'text', x, y, w, h, annotation };
+  }
+
+  async selectGraphicAt(pv, point, multi, span) {
+    if (!multi || this.graphicPage !== pv.key) this.clearGraphic();
+    this.graphicPage = pv.key;
+    const request = this.graphicRequest;
+    const graphic = await this.graphicAtPoint(pv, point, span).catch(() => null);
+    if (!graphic || request !== this.graphicRequest || this.views.get(pv.key) !== pv) return;
+    if (multi && !isSvgVector(graphic) && graphic.kind !== 'table') {
+      if (graphic.kind !== 'text') return;
+      const vectors = await this.svgVectors(pv).catch(() => []);
+      if (!this.isVectorLabel(pv, graphic, vectors, await this.pageTables(pv, vectors))) return;
+      if (request !== this.graphicRequest || this.views.get(pv.key) !== pv) return;
+    }
+    if (multi && this.tools.tool === 'select') getSelection().removeAllRanges();
+    if (graphic.outline && !multi) { await this.editOutlinedLabel(pv, graphic, point); return; }
+    if (multi && this.graphicSelection.has(graphic.id)) {
+      this.graphicSelection.get(graphic.id).outline.remove();
+      this.graphicSelection.delete(graphic.id);
+      return;
+    }
+    this.addGraphicSelection(pv, graphic, !multi);
+  }
+
+  paintGraphicBounds(outline, graphic) {
+    for (const axis of ['x', 'y', 'w', 'h']) outline.style.setProperty(`--graphic-${axis}`, `${graphic[axis]}px`);
+  }
+
+  addGraphicSelection(pv, graphic, handles = this.tools.tool === 'edittext') {
+    if (this.graphicSelection.has(graphic.id)) return;
+    const outline = h('div', { class: 'pdf-graphic-selection', 'data-graphic-type': graphic.kind, 'aria-hidden': 'true' });
+    this.paintGraphicBounds(outline, graphic);
+    if (handles && ['vector', 'table'].includes(graphic.kind)) {
+      for (const dir of ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']) {
+        const handle = h('div', { class: `gh gh-${dir}` });
+        handle.onpointerdown = (e) => this.resizeGraphic(e, pv, graphic, dir, outline);
+        handle.onclick = (e) => { e.preventDefault(); e.stopPropagation(); };
+        outline.append(handle);
       }
     }
-    pv._images = list;
-    return list;
+    pv.inner.append(outline);
+    this.graphicPage = pv.key;
+    this.graphicSelection.set(graphic.id, { graphic, outline });
+  }
+
+  async openGraphicMenu(pv, point, pageItems, editing) {
+    await this.vectorPending;
+    if (this.views.get(pv.key) !== pv || !VECTOR_TOOLS.has(this.tools.tool)) return;
+    let request = ++this.graphicRequest;
+    const span = this.editableSpanAt(pv, point);
+    const pt = this.toLocal(point, pv);
+    let items = this.graphicSelectionAt(pv, pt);
+    const vectors = await this.svgVectors(pv).catch(() => []);
+    const tables = await this.pageTables(pv, vectors);
+    const supplied = span && this.textGraphic(pv, span);
+    if (supplied && !this.isVectorLabel(pv, supplied, vectors, tables)) items = [];
+    if (items.length < 2 && items[0]?.kind !== 'table') {
+      const table = tableBorderAt(tables, pt, Math.max(0.75, 3 / this.scale));
+      const graphic = table || (editing ? await this.graphicAtPoint(pv, point, span).catch(() => null) : null);
+      if (request !== this.graphicRequest || this.views.get(pv.key) !== pv) return;
+      if (graphic && !items.some(g => g.id === graphic.id)) {
+        request = this.clearGraphic();
+        this.addGraphicSelection(pv, graphic, editing);
+        items = [graphic];
+      }
+    }
+    if (request !== this.graphicRequest) return;
+    const svgItems = items.filter(g => g.kind === 'table' || isSvgVector(g) || this.isVectorLabel(pv, g, vectors, tables));
+    const copy = svgItems.length ? imageCopyMenu('Copy graphic as image', () => ({ svg: this.selectionSvg(pv, svgItems, vectors, tables) })) : null;
+    const selectedTables = items.filter(g => g.kind === 'table');
+    const actions = editing && items.length ? this.editGraphicMenuItems(pv, items, point, copy) : copy ? [copy] : [];
+    if (selectedTables.length) actions.push({ icon: 'copy', label: 'Copy as Markdown table', run: () => this.copyTablesMarkdown(pv, selectedTables) });
+    if (!editing && !items.length && !span) {
+      const image = await this.findGraphic(pv, pt, true).catch(() => null);
+      if (request !== this.graphicRequest) return;
+      if (image) actions.push(...this.imageMenuItems(pv, image));
+    }
+    if (actions.length) pageItems = [...actions, '-', ...pageItems];
+    showMenu(point.clientX, point.clientY, pageItems);
+  }
+
+  editGraphicMenuItems(pv, items, point, copy) {
+    const [graphic] = items;
+    const vector = items.length === 1 && graphic.kind === 'vector';
+    const actions = items.length > 1 ? [{ heading: `${items.length} selected` }] : [];
+    if (vector) {
+      const props = h('div', { class: 'menu-props' });
+      actions.push({ node: props }, '-');
+      this.fillVectorProps(pv, graphic, props);
+    }
+    if (items.length === 1 && graphic.kind === 'text') actions.push({ icon: 'edit', label: 'Edit label…', run: () => {
+      this.clearGraphic();
+      if (graphic.annotation) this.tools.reopenTextEdit(pv, graphic.annotation.id, point);
+      else if (graphic.outline) this.editOutlinedLabel(pv, graphic, point);
+      else this.tools.editExistingSpan(graphic.span, pv, graphic.run, point, true);
+    } });
+    if (items.length === 1 && graphic.kind !== 'text' && graphic.kind !== 'table' && !vector) {
+      actions.push(
+        { icon: 'edit', label: 'Edit graphic…', run: () => this.editGraphic(pv, graphic) },
+        ...(graphic.kind === 'image' ? [{ icon: 'image', label: 'Replace image…', run: () => this.replaceGraphic(pv, graphic) }] : []),
+        { icon: 'copy', label: 'Duplicate', run: () => this.duplicateGraphic(pv, graphic) });
+    }
+    if (items.length === 1 && !copy && graphic.kind !== 'text' && graphic.kind !== 'table') {
+      actions.push(imageCopyMenu('Copy graphic as image', async () => ({ canvas: await this.graphicImageCanvas(pv, graphic) })));
+    }
+    if (items.length === 1 && graphic.kind !== 'text' && graphic.kind !== 'table') actions.push({ icon: 'text', label: 'Replace flattened label…', run: () => {
+      this.clearGraphic();
+      this.tools.replaceLabelArea(pv);
+    } });
+    if (copy) actions.push(copy);
+    const graphics = items.filter(g => g.kind !== 'text' && g.kind !== 'table');
+    if (graphics.length) actions.push({ icon: 'trash', label: graphics.length > 1 ? 'Delete graphics' : 'Delete graphic', run: () => this.updateGraphics(pv, graphics.map(g => [g, null])) });
+    return actions;
+  }
+
+  imageMenuItems(pv, graphic) {
+    return [
+      imageCopyMenu('Copy image as', async () => ({ canvas: await this.graphicImageCanvas(pv, graphic) })),
+      { icon: 'copy', label: 'Cut', run: () => this.cutPageImage(pv, graphic) },
+      { icon: 'image', label: 'Replace image…', run: () => this.replacePageImage(pv, graphic) },
+      { icon: 'cursor', label: 'Change position', run: () => this.liftPageImage(pv, graphic) },
+      { icon: 'copy', label: 'Duplicate', run: () => this.duplicatePageImage(pv, graphic) },
+      { icon: 'trash', label: 'Delete', run: () => this.coverPageImage(pv, graphic, true) },
+    ];
+  }
+
+  graphicChanges(pv) {
+    return new Map(this.tools.annots(pv.key).filter(a => a.type === 'graphic-object' && a.sourceId).map(a => [a.sourceId, a]));
+  }
+
+  async loadGraphicAsset(pv, graphic) {
+    if (graphic.asset) return structuredClone(graphic.asset);
+    const a = graphicAsset(graphic);
+    if (graphic.kind === 'vector' && (!a.fillRule || a.fill) && (!a.strokeWidth || a.stroke)) return a;
+    if (graphic.kind === 'image') {
+      a.src = await this.pageImageSrc(pv.page, graphic);
+      if (a.src) { a.imageMatrix = graphic.imageMatrix; return a; }
+    }
+    const { ops } = await this.graphicData(pv);
+    a.src = await renderGraphicRegion(pv.page, ops, a, pdfjsLib, new Set([graphic.id]), 'isolated');
+    a.clipPaths = [];
+    return a;
+  }
+
+  async graphicImageCanvas(pv, graphic) {
+    const asset = await this.loadGraphicAsset(pv, graphic);
+    if (!asset.src) throw new Error('Could not read image');
+    return imageCanvas(asset.src);
+  }
+
+  resizeGraphic(e, pv, graphic, dir, outline) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const start = this.toLocal(e, pv);
+    const o = { x: graphic.x, y: graphic.y, w: graphic.w, h: graphic.h };
+    const ratio = o.h / o.w || 1;
+    const minimum = (edges, span) => Math.max(8, span * 3.1 / Math.min(...edges.slice(1).map((edge, i) => edge - edges[i])));
+    const minW = graphic.kind === 'table' ? minimum(graphic.columns, o.w) : 8;
+    const minH = graphic.kind === 'table' ? minimum(graphic.rows, o.h) : 8;
+    let box = { ...o };
+    const paint = (b) => {
+      for (const axis of ['x', 'y', 'w', 'h']) outline.style.setProperty(`--graphic-${axis}`, `${b[axis]}px`);
+      const img = graphic.stored && pv.annotLayer?.querySelector(`.a-graphic-item[data-id="${graphic.id}"]`);
+      if (!img) return;
+      const s = this.scale;
+      Object.assign(img.style, { left: b.x * s + 'px', top: b.y * s + 'px', width: b.w * s + 'px', height: b.h * s + 'px' });
+    };
+    const mv = (ev) => {
+      const p = this.toLocal(ev, pv);
+      const dx = p[0] - start[0], dy = p[1] - start[1];
+      let { x, y, w, h } = o;
+      if (dir.includes('e')) w = o.w + dx;
+      if (dir.includes('s')) h = o.h + dy;
+      if (dir.includes('w')) w = o.w - dx;
+      if (dir.includes('n')) h = o.h - dy;
+      w = Math.max(minW, w);
+      h = Math.max(minH, h);
+      if (ev.shiftKey) {
+        if (dir === 'n' || dir === 's') { w = Math.max(minW, h / ratio); x = o.x + (o.w - w) / 2; }
+        else if (dir === 'e' || dir === 'w') { h = Math.max(minH, w * ratio); y = o.y + (o.h - h) / 2; }
+        else h = Math.max(minH, w * ratio);
+      }
+      if (dir.includes('w')) x = o.x + o.w - w;
+      if (dir.includes('n')) y = o.y + o.h - h;
+      box = { x, y, w, h };
+      paint(box);
+    };
+    const up = async () => {
+      removeEventListener('pointermove', mv);
+      removeEventListener('pointerup', up);
+      if (Math.abs(box.x - o.x) < 0.5 && Math.abs(box.y - o.y) < 0.5 && Math.abs(box.w - o.w) < 0.5 && Math.abs(box.h - o.h) < 0.5) return;
+      try {
+        if (graphic.kind === 'table') { await this.resizeTable(pv, graphic, box); return; }
+        const asset = await this.loadGraphicAsset(pv, graphic);
+        const ok = await this.updateGraphics(pv, [[graphic, { ...box, asset }]]);
+        if (!ok || this.views.get(pv.key) !== pv) return;
+        const sourceId = graphic.stored ? graphic.sourceId : graphic.id;
+        const ann = this.tools.annots(pv.key).findLast((a) => a.type === 'graphic-object' && a.sourceId === sourceId);
+        if (ann) this.addGraphicSelection(pv, { ...ann, kind: ann.asset?.kind || 'vector', stored: true });
+      } catch { toast('Could not resize the selected graphic', 'err'); }
+    };
+    addEventListener('pointermove', mv);
+    addEventListener('pointerup', up);
+  }
+
+  fillVectorProps(pv, graphic, wrap) {
+    let current = graphic;
+    let chain = Promise.resolve();
+    const view = {
+      type: 'rect',
+      color: graphic.asset?.stroke || graphic.stroke || '#111111',
+      fill: (graphic.asset ? graphic.asset.fillRule : graphic.fillRule) ? (graphic.asset?.fill || graphic.fill || '#000000') : '',
+      width: graphic.asset?.strokeWidth ?? graphic.strokeWidth ?? 1,
+      opacity: graphic.asset?.fillAlpha ?? graphic.asset?.strokeAlpha ?? graphic.fillAlpha ?? graphic.strokeAlpha ?? 1,
+    };
+    const apply = (patch) => {
+      chain = chain.then(async () => {
+        const menu = document.getElementById('ctx-menu');
+        if (menu) menu.dataset.hold = '1';
+        try {
+          const asset = await this.loadGraphicAsset(pv, current);
+          if (patch.stroke != null) asset.stroke = patch.stroke;
+          if (patch.strokeWidth != null) asset.strokeWidth = patch.strokeWidth;
+          if ('fill' in patch) {
+            if (!patch.fill) asset.fillRule = 0;
+            else {
+              if (!asset.fillRule) asset.fillRule = 'nonzero';
+              asset.fill = patch.fill;
+            }
+          }
+          if (patch.opacity != null) { asset.fillAlpha = patch.opacity; asset.strokeAlpha = patch.opacity; }
+          const box = { x: current.x, y: current.y, w: current.w, h: current.h, asset };
+          const ok = await this.updateGraphics(pv, [[current, box]]);
+          if (!ok || this.views.get(pv.key) !== pv) return;
+          const sourceId = current.stored ? current.sourceId : current.id;
+          const ann = this.tools.annots(pv.key).findLast((a) => a.type === 'graphic-object' && a.sourceId === sourceId);
+          if (ann) {
+            current = { ...ann, kind: ann.asset?.kind || 'vector', stored: true };
+            this.addGraphicSelection(pv, current);
+          }
+        } catch { toast('Could not update the selected graphic', 'err'); }
+        finally { if (menu) setTimeout(() => { delete menu.dataset.hold; }, 0); }
+      });
+    };
+    const paint = () => {
+      wrap.replaceChildren();
+      const set = (key, value, o = {}) => {
+        view[key] = value;
+        if (key === 'color') apply({ stroke: value });
+        else if (key === 'fill') apply({ fill: value });
+        else if (key === 'width') apply({ strokeWidth: value });
+        else if (key === 'opacity') apply({ opacity: value });
+        if (!o.live && !o.keep && (key === 'color' || key === 'fill')) paint();
+      };
+      this.tools.appendPropFields(wrap, view, ['color', 'fill', 'width', 'opacity'], set, true);
+    };
+    paint();
+  }
+
+  async editGraphic(pv, graphic) {
+    let asset;
+    try { asset = await this.loadGraphicAsset(pv, graphic); }
+    catch { toast('Could not read the selected graphic', 'err'); return; }
+    const body = h('div', { class: 'graphic-fields' });
+    const fields = {};
+    const field = (key, label, type, value, min) => {
+      const input = h('input', { class: 'inp', type, value, min, step: type === 'number' ? 'any' : null, required: true });
+      fields[key] = input;
+      body.append(h('label', {}, label, input));
+    };
+    for (const [key, label] of [['x', 'X'], ['y', 'Y'], ['w', 'Width'], ['h', 'Height']]) field(key, label, 'number', +graphic[key].toFixed(3), key === 'w' || key === 'h' ? 0.1 : null);
+    if (!asset.src && asset.fillRule) field('fill', 'Fill', 'color', asset.fill);
+    if (!asset.src && asset.strokeWidth) field('stroke', 'Stroke', 'color', asset.stroke);
+    const dialog = modal({ title: 'Edit graphic', body, width: 340, actions: [
+      { label: 'Cancel', cls: 'ghost' },
+      { label: 'Apply', cls: 'primary', run: async () => {
+        if (!Object.values(fields).every(input => input.reportValidity())) return false;
+        const [x, y, w, h] = ['x', 'y', 'w', 'h'].map(key => fields[key].valueAsNumber);
+        if (fields.fill) asset.fill = fields.fill.value;
+        if (fields.stroke) asset.stroke = fields.stroke.value;
+        return this.updateGraphics(pv, [[graphic, { x, y, w, h, asset }]]);
+      } },
+    ] });
+    dialog.el.querySelector('input').focus();
+  }
+
+  async replaceGraphic(pv, graphic) {
+    const file = await pickFile('image/*');
+    if (!file) return;
+    try {
+      const { x, y, w, h: height } = graphic;
+      const bitmap = await loadImg(await readAsDataURL(file));
+      if (!bitmap) throw new Error('Invalid image');
+      const canvas = h('canvas', { width: bitmap.naturalWidth, height: bitmap.naturalHeight });
+      canvas.getContext('2d').drawImage(bitmap, 0, 0);
+      await this.updateGraphics(pv, [[graphic, { x, y, w, h: height, asset: { kind: 'image', x, y, w, h: height, src: canvas.toDataURL() } }]]);
+    } catch { toast('Could not replace the selected image', 'err'); }
+  }
+
+  async duplicateGraphic(pv, graphic) {
+    try {
+      const asset = await this.loadGraphicAsset(pv, graphic);
+      if (this.views.get(pv.key) !== pv) return;
+      const { x, y, w, h } = graphic;
+      this.tools.add(pv.key, { type: 'graphic-object', x: x + 12, y: y + 12, w, h, asset }, true);
+      this.clearGraphic();
+    } catch { toast('Could not duplicate the selected graphic', 'err'); }
+  }
+
+  async updateGraphics(pv, changes) {
+    if (!pv.annotLayer || pv.updatingGraphics) return false;
+    pv.updatingGraphics = true;
+    const before = this.tools.annots(pv.key);
+    const originals = this.graphicChanges(pv);
+    try {
+      for (const [, replacement] of changes) if (replacement) replacement.foreground = await this.graphicTextOverlay(pv, replacement);
+      const updates = changes.map(([g, replacement]) => {
+        const sourceId = g.stored ? g.sourceId : g.id;
+        return [g.stored ? g.id : null, replacement || sourceId
+          ? { id: g.stored ? g.id : uid(), type: 'graphic-object', sourceId, ...replacement }
+          : null];
+      });
+      const replaced = new Set(updates.map(([id]) => id));
+      const updated = updates.map(([, a]) => a).filter(Boolean);
+      const ids = new Set([...originals.keys(), ...updated.map(a => a.sourceId).filter(Boolean)]);
+      let patch;
+      if (ids.size !== originals.size) {
+        const { ops, graphics } = await this.graphicData(pv);
+        const regions = [];
+        for (const g of graphics.filter(g => ids.has(g.id))) {
+          const x = Math.max(0, Math.floor(g.x - 4)), y = Math.max(0, Math.floor(g.y - 4));
+          let b = { x, y, w: Math.min(pv.bw, Math.ceil(g.x + g.w + 4)) - x, h: Math.min(pv.bh, Math.ceil(g.y + g.h + 4)) - y };
+          for (let i = regions.length - 1; i >= 0; i--) {
+            const r = regions[i];
+            if (b.x > r.x + r.w || r.x > b.x + b.w || b.y > r.y + r.h || r.y > b.y + b.h) continue;
+            b = graphicBounds([b, r]); regions.splice(i, 1); i = regions.length;
+          }
+          regions.push(b);
+        }
+        const tiles = [];
+        for (const b of regions) tiles.push({ ...b, src: await renderGraphicRegion(pv.page, ops, b, pdfjsLib, ids) });
+        patch = { type: 'graphic-patch', tiles };
+      }
+      if (this.views.get(pv.key) !== pv || this.tools.annots(pv.key) !== before) return false;
+      // Keep changes to annotations made while a region was rendering.
+      this.state.annots[pv.key] = before.filter(a => !replaced.has(a.id) && (!patch || a.type !== 'graphic-patch')).map(a => {
+        if (!a.edit) return a;
+        const [x, y, w, h] = a.cover || a.covers?.[0] || [];
+        const replacement = changes.map(([, g]) => g).findLast(g => g?.asset.fillRule && g.asset.fill &&
+          x >= g.x - 1 && y >= g.y - 1 && x + w <= g.x + g.w + 1 && y + h <= g.y + g.h + 1);
+        return replacement ? { ...a, coverColor: replacement.asset.fill } : a;
+      });
+      this.state.annots[pv.key].push(...updated, ...(patch ? [patch] : []));
+      this.clearGraphic();
+      this.commit([pv.key]);
+      return true;
+    } catch (error) {
+      console.warn('PDF graphic edit failed', error);
+      toast('Could not update the selected graphics', 'err');
+      return false;
+    } finally { pv.updatingGraphics = false; }
+  }
+
+  async graphicTextOverlay(pv, replacement) {
+    const { x, y, w, h: height, asset } = replacement;
+    // Preserve native labels in front of a filled path or bitmap replacement.
+    if (!asset.fillRule && !asset.src) return;
+    const included = [...pv.inner.querySelectorAll('.textLayer span[role=presentation]')].some(span => {
+      const text = this.textGraphic(pv, span);
+      return text && text.x < x + w && text.x + text.w > x && text.y < y + height && text.y + text.h > y;
+    });
+    if (!included) return;
+    const { ops } = await this.graphicData(pv);
+    const box = { x, y, w, h: height };
+    const [foreground, silhouette] = await Promise.all([
+      renderGraphicRegion(pv.page, ops, box, pdfjsLib, new Set(), 'text').then(loadImg),
+      loadImg(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(graphicsSvg([replacement]))}`),
+    ]);
+    if (!foreground || !silhouette) return;
+    const canvas = h('canvas', { width: foreground.naturalWidth, height: foreground.naturalHeight });
+    const g = canvas.getContext('2d');
+    g.drawImage(foreground, 0, 0);
+    g.globalCompositeOperation = 'destination-in';
+    g.drawImage(silhouette, 0, 0, canvas.width, canvas.height);
+    return { ...box, src: canvas.toDataURL() };
+  }
+
+  svgLabel(pv, label, edits) {
+    if (label.outline) return label;
+    const a = label.annotation || edits.find(a => a.sourceIndex === label.run.index || a.sourceIndices?.includes(label.run.index));
+    if (a && label.annotation) return { ...label, annotation: a, anchorX: a.x, baseline: a.y + (a.baselineOffset ?? a.fontSize),
+      advance: a.w, size: a.fontSize, rotation: a.rotation, text: a.text, font: a.css?.family || a.font, standardFont: a.font,
+      bold: a.bold, italic: a.italic, color: a.color, cover: a.cover, coverPoints: a.coverPoints, coverColor: a.coverColor };
+    const { item } = label.run;
+    const font = this.fontInfo(item, pv);
+    return { ...label, annotation: a, anchorX: a?.x ?? label.source.x, baseline: a ? a.y + (a.baselineOffset ?? a.fontSize) : label.source.baselineY,
+      advance: a?.w ?? label.source.width, size: a?.fontSize ?? label.source.size, rotation: label.source.rotation,
+      text: a?.text ?? item.str, font: a?.css?.family || font.display.family, standardFont: a?.font || font.std,
+      bold: a?.bold ?? font.bold, italic: a?.italic ?? font.italic, direction: item.dir,
+      color: a?.color || this.sampleColors(pv, label.x, label.y, label.w, label.h).fg };
+  }
+
+  tableTextLabels(pv, table) {
+    const edits = this.tools.annots(pv.key).filter(a => a.type === 'text');
+    const labels = [];
+    const used = new Set();
+    for (const span of pv.inner.querySelectorAll('.textLayer span[role=presentation]')) {
+      const text = this.textGraphic(pv, span);
+      if (!text || !containsGraphic(table, text, 1)) continue;
+      const label = this.svgLabel(pv, text, edits);
+      if (label.annotation && used.has(label.annotation.id)) continue;
+      if (label.annotation) used.add(label.annotation.id);
+      labels.push(...(label.annotation ? [label] : this.splitTableLabel(pv, table, label)));
+    }
+    for (const a of edits) {
+      if (used.has(a.id)) continue;
+      const label = this.editedTextGraphic(a);
+      if ((table.tableId && a.tableId === table.tableId) || containsGraphic(table, label, 1)) labels.push(this.svgLabel(pv, label, edits));
+    }
+    return labels;
+  }
+
+  splitTableLabel(pv, table, label) {
+    const cuts = table.lines.filter(l => l.axis === 'v' && l.from <= label.y + label.h / 2 && l.to >= label.y + label.h / 2 &&
+      l.at > label.x + 1 && l.at < label.x + label.w - 1).map(l => l.at).sort((a, b) => a - b);
+    const node = label.span.firstChild;
+    if (!cuts.length || label.rotation || node?.nodeType !== Node.TEXT_NODE) return [label];
+    const range = document.createRange();
+    const chunks = new Map();
+    for (const match of node.textContent.matchAll(/\S+/gu)) {
+      range.setStart(node, match.index);
+      range.setEnd(node, match.index + match[0].length);
+      const r = range.getBoundingClientRect();
+      const a = this.toLocal({ clientX: r.left, clientY: r.top }, pv), b = this.toLocal({ clientX: r.right, clientY: r.bottom }, pv);
+      const x = Math.min(a[0], b[0]), right = Math.max(a[0], b[0]);
+      if (cuts.some(cut => x + 0.5 < cut && right - 0.5 > cut)) return [label];
+      const col = cuts.filter(cut => x >= cut - 0.5).length;
+      const part = chunks.get(col);
+      if (part) { part.text += ` ${match[0]}`; part.w = right - part.x; part.advance = part.w; }
+      else chunks.set(col, { ...label, id: `${label.id}:${col}`, text: match[0], x, anchorX: x, w: right - x, advance: right - x });
+    }
+    return chunks.size > 1 ? [...chunks.values()] : [label];
+  }
+
+  async copyTablesMarkdown(pv, tables) {
+    const data = (async () => {
+      const result = [];
+      for (const table of tables) {
+        const labels = this.tableTextLabels(pv, table);
+        const paths = table.members.filter(g => g.path || g.asset?.commands).map(g => {
+          if (g.path) return g;
+          const a = g.asset, sx = g.w / a.w, sy = g.h / a.h;
+          const matrix = new DOMMatrix([sx, 0, 0, sy, g.x - a.x * sx, g.y - a.y * sy]);
+          const transform = commands => {
+            const path = new Path2D();
+            path.addPath(new Path2D(commands.map(([op, ...coords]) => `${op}${coords.join(' ')}`).join(' ')), matrix);
+            return path;
+          };
+          let clips = null;
+          for (const c of a.clipPaths || []) clips = { path: transform(c.commands), rule: c.rule, previous: clips };
+          return { ...a, ...g, path: transform(a.commands), clips, closed: a.commands.some(([op]) => op === 'Z') };
+        });
+        for (let row = 1; row < table.rows.length; row++) for (let col = 1; col < table.columns.length; col++) {
+          const x = table.columns[col - 1], y = table.rows[row - 1];
+          const cell = { x, y, w: table.columns[col] - x, h: table.rows[row] - y };
+          if (labels.some(l => containsGraphic(cell, { x: l.x + Math.min(2, l.w / 2), y: l.y + l.h / 2, w: 0, h: 0 }))) continue;
+          const ink = paths.filter(g => containsGraphic(cell, g, 0.5));
+          const candidates = new Map();
+          for (const g of ink) {
+            const candidate = outlineLabelAt(ink, [g.x + g.w / 2, g.y + g.h / 2]);
+            if (candidate && ![...candidates.values()].some(value => value.ids.some(id => candidate.ids.includes(id)))) candidates.set(candidate.id, candidate);
+          }
+          for (const candidate of candidates.values()) {
+            const label = await this.readOutlinedGraphic(pv, candidate);
+            if (label) labels.push(label);
+          }
+        }
+        result.push(tableMarkdown(table, labels));
+      }
+      return new Blob([result.join('\n\n')], { type: 'text/plain' });
+    })();
+    try { await navigator.clipboard.write([new ClipboardItem({ 'text/plain': data })]); toast('Copied Markdown table'); }
+    catch { toast('Could not copy the Markdown table', 'err'); }
+  }
+
+  async resizeTable(pv, table, box) {
+    this.tools.finishTextEdit();
+    const before = this.tools.annots(pv.key);
+    const layout = table.tableId && before.find(a => a.type === 'table-layout' && a.id === table.tableId);
+    const id = layout?.id ?? uid();
+    const labels = this.tableTextLabels(pv, table);
+    const sx = box.w / table.w, sy = box.h / table.h;
+    const xAt = x => box.x + (x - table.x) * sx;
+    const yAt = y => box.y + (y - table.y) * sy;
+    const replaced = new Set([...table.members.filter(g => g.stored).map(g => g.id), ...labels.map(l => l.annotation?.id).filter(Boolean)]);
+    const pad = Math.max(1, ...table.members.map(g => (g.asset?.strokeWidth ?? g.strokeWidth ?? 0) / 2 + 0.6));
+    const background = layout || {
+      id, type: 'table-layout', cover: [table.x - pad, table.y - pad, table.w + pad * 2, table.h + pad * 2],
+      fill: this.sampleColors(pv, table.x, table.y, table.w, table.h).bg,
+      sourceGraphicIds: [...new Set([...table.members.map(g => g.stored ? g.sourceId : g.id).filter(Boolean),
+        ...labels.flatMap(l => l.annotation?.outlineIds || [])])],
+      sourceIndices: [...new Set(labels.flatMap(l => l.annotation?.sourceIndices || [l.run?.index ?? l.annotation?.sourceIndex]).filter(Number.isInteger))],
+    };
+    const objects = table.members.map(g => ({ id: uid(), tableId: id, type: 'graphic-object',
+      x: xAt(g.x), y: yAt(g.y), w: g.w * sx, h: g.h * sy, asset: g.asset || graphicAsset(g) }));
+    const text = labels.map(l => {
+      const a = l.annotation;
+      return { id: uid(), type: 'text', edit: true, tableId: id, x: xAt(l.anchorX), y: yAt(l.y), w: l.advance * sx, h: l.h * sy,
+        text: l.text, font: l.standardFont || 'Helvetica', css: a?.css, bold: l.bold, italic: l.italic, color: l.color,
+        fontSize: l.size * sy, rotation: l.rotation, lh: a?.lh || 1.15, pad: a?.pad ?? 0, nowrap: true, opacity: a?.opacity ?? 1,
+        underline: a?.underline, ulStyle: a?.ulStyle, strike: a?.strike, script: a?.script, align: a?.align,
+        scaleX: (a?.scaleX ?? this.tableLabelScale(l)) * sx / sy };
+    });
+    this.state.annots[pv.key] = [...before.filter(a => a.id !== id && a.tableId !== id && !replaced.has(a.id)), background, ...objects, ...text];
+    this.clearGraphic();
+    this.tools.render(pv);
+    for (const [i, a] of text.entries()) this.tools.alignTextBaseline(pv, a, yAt(labels[i].baseline), xAt(labels[i].anchorX));
+    this.commit([pv.key], { render: false });
+    const resized = (await this.pageTables(pv)).find(t => t.tableId === id);
+    if (resized && this.views.get(pv.key) === pv && this.tools.tool === 'edittext') this.addGraphicSelection(pv, resized);
+  }
+
+  tableLabelScale(label) {
+    const canvas = document.createElement('canvas').getContext('2d');
+    canvas.font = `${label.italic ? 'italic ' : ''}${label.bold ? 'bold ' : ''}${label.size * 8}px ${label.font || 'sans-serif'}`;
+    const measured = canvas.measureText(label.text).width;
+    return measured ? label.advance * 8 / measured : 1;
+  }
+
+  selectionSvg(pv, items, vectors, tables) {
+    const pickedTables = items.filter(g => g.kind === 'table');
+    const graphics = [...new Map([...items.filter(isSvgVector), ...pickedTables.flatMap(t => t.members)].map(g => [g.id, g])).values()]
+      .sort((a, b) => (a.operator ?? Number.MAX_SAFE_INTEGER) - (b.operator ?? Number.MAX_SAFE_INTEGER) || (a.part ?? 0) - (b.part ?? 0));
+    const objects = graphics.map(g => ({ x: g.x, y: g.y, w: g.w, h: g.h, asset: g.asset || graphicAsset(g) }));
+    const texts = new Map(items.filter(g => this.isVectorLabel(pv, g, vectors, tables)).map(g => [g.id, g]));
+    const inside = text => !pickedTables.some(t => containsGraphic(t, text, 1)) &&
+      graphics.some(g => containsGraphic(g, text, 1)) && this.isVectorLabel(pv, text, vectors, tables);
+    for (const span of pv.inner.querySelectorAll('.textLayer span[role=presentation]')) {
+      const text = this.textGraphic(pv, span);
+      if (text && inside(text)) texts.set(text.id, text);
+    }
+    const edits = this.tools.annots(pv.key).filter(a => a.edit);
+    for (const edit of edits) {
+      if (edit.sourceIndex != null || edit.sourceIndices) continue;
+      const text = this.editedTextGraphic(edit);
+      if (inside(text)) texts.set(text.id, text);
+    }
+    const seen = new Map();
+    for (const label of [...texts.values()].map(t => this.svgLabel(pv, t, edits)).concat(pickedTables.flatMap(t => this.tableTextLabels(pv, t)))) {
+      seen.set(label.annotation?.id || label.id, label);
+    }
+    const labels = [...seen.values()];
+    return graphicsSvg(objects, labels, pv.entry.rot || 0);
   }
 
   async pageImageSrc(page, hit) {
     let obj = hit.inline;
     if (!obj && hit.name != null) obj = await pdfObj(page.objs, hit.name) || await pdfObj(page.commonObjs, hit.name);
-    return obj ? rasterPdfImage(obj) : null;
-  }
-
-  async copyPageImage(pv, img) {
-    const src = await this.pageImageSrc(pv.page, img);
-    if (!src) { toast('Could not read that image', 'err'); return false; }
-    return this.tools.copyImage({ src });
+    return obj ? rasterPdfImage(obj, hit.crop) : null;
   }
 
   async cutPageImage(pv, img) {
@@ -947,13 +1755,10 @@ class PdfApp {
   }
 
   /** Copy the page the user is looking at, including marks drawn on it. */
-  copyPageBitmap(pv) {
+  pageImageCanvas(pv) {
     const src = $('canvas.pc', pv.inner);
-    if (!src?.width) { toast('This page is still loading', 'err'); return; }
-    const png = pageBitmap(pv, src);
-    navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]).then(
-      () => toast('Page copied as image'),
-      () => toast('Could not copy the page', 'err'));
+    if (!src?.width) throw new Error('Page is still loading');
+    return pageBitmap(pv, src);
   }
 
   toLocal(e, pv) {
@@ -985,6 +1790,7 @@ class PdfApp {
     this.sidebarRefresh('annots');
   }
   restore(snap) {
+    this.clearGraphic();
     const old = this.state.pages.map((p) => p.key + p.rot).join();
     const d = JSON.parse(snap);
     this.state.pages = d.pages; this.state.annots = d.annots; this.state.forms = d.forms;
@@ -1329,11 +2135,11 @@ class PdfApp {
   sbAnnots() {
     let count = 0;
     this.state.pages.forEach((p, i) => {
-      const list = (this.state.annots[p.key] || []).filter((a) => !a.edit); if (!list.length) return;
+      const list = (this.state.annots[p.key] || []).filter(a => !a.edit && !a.tableId && !['table-layout', 'graphic-patch'].includes(a.type)); if (!list.length) return;
       this.sbBody.append(h('div', { class: 'hint', style: 'margin:8px 2px 5px;font-weight:600' }, `Page ${i + 1}`));
       for (const a of list) {
         count++;
-        const label = { highlight: 'Highlight', underline: 'Underline', strike: 'Strikethrough', ink: 'Drawing', rect: 'Rectangle', ellipse: 'Ellipse', line: 'Line', arrow: 'Arrow', text: 'Text', image: 'Image', note: 'Comment', whiteout: 'Whiteout' }[a.type];
+        const label = { highlight: 'Highlight', underline: 'Underline', strike: 'Strikethrough', ink: 'Drawing', rect: 'Rectangle', ellipse: 'Ellipse', line: 'Line', arrow: 'Arrow', text: 'Text', image: 'Image', note: 'Comment', whiteout: 'Whiteout', 'graphic-object': 'Graphic' }[a.type];
         const item = h('div', { class: 'list-item', style: `--c:${a.color || '#999'}` },
           h('div', { class: 'meta' }, h('span', {}, label), h('span', { class: 'meta-r' }, h('span', {}, a.created ? new Date(a.created).toLocaleDateString() : ''),
             h('button', { class: 'ib del', title: 'Delete', html: icon('trash'), onclick: (e) => { e.stopPropagation(); this.tools.remove(p.key, a.id); } }))),
@@ -1406,15 +2212,6 @@ class PdfApp {
   }
 }
 
-/** Unit square under the current transform, in the same top-left page space annotations use. */
-function pdfImageBox(ctm, vp) {
-  const pts = [[0, 0], [1, 0], [1, 1], [0, 1]].map(([x, y]) => [ctm[0] * x + ctm[2] * y + ctm[4], ctm[1] * x + ctm[3] * y + ctm[5]]);
-  const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
-  const r = vp.convertToViewportRectangle([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]);
-  const x = Math.min(r[0], r[2]), y = Math.min(r[1], r[3]);
-  return { x, y, w: Math.abs(r[2] - r[0]), h: Math.abs(r[3] - r[1]) };
-}
-
 function pdfObj(store, id) {
   if (!store || id == null) return Promise.resolve(null);
   return new Promise((resolve) => {
@@ -1426,7 +2223,7 @@ function pdfObj(store, id) {
   });
 }
 
-function rasterPdfImage(img) {
+function rasterPdfImage(img, crop) {
   try {
     const w = img.width || img.bitmap?.width || img.naturalWidth;
     const h = img.height || img.bitmap?.height || img.naturalHeight;
@@ -1434,8 +2231,16 @@ function rasterPdfImage(img) {
     const c = document.createElement('canvas');
     c.width = w; c.height = h;
     const g = c.getContext('2d', { willReadFrequently: true });
+    const encode = () => {
+      if (!crop) return c.toDataURL('image/png');
+      const [x, y, width, height] = crop;
+      const tile = document.createElement('canvas');
+      tile.width = width; tile.height = height;
+      tile.getContext('2d').drawImage(c, x, y, width, height, 0, 0, width, height);
+      return tile.toDataURL('image/png');
+    };
     const drawable = img.bitmap || (typeof img.getContext === 'function' ? img : null) || (img instanceof HTMLElement ? img : null);
-    if (drawable) { g.drawImage(drawable, 0, 0, w, h); return c.toDataURL('image/png'); }
+    if (drawable) { g.drawImage(drawable, 0, 0, w, h); return encode(); }
     const data = img.data;
     if (!data) return null;
     const id = g.createImageData(w, h), dst = id.data, kind = img.kind;
@@ -1455,7 +2260,7 @@ function rasterPdfImage(img) {
       }
     }
     g.putImageData(id, 0, 0);
-    return c.toDataURL('image/png');
+    return encode();
   } catch { return null; }
 }
 
@@ -1514,8 +2319,8 @@ async function pageBitmap(pv, src) {
         } else if (el.matches('.a-cover')) {
           g.fillStyle = el.style.background || '#fff';
           g.fillRect(parseFloat(el.style.left) * rx, parseFloat(el.style.top) * ry, el.offsetWidth * rx, el.offsetHeight * ry);
-        } else if (el.matches('.a-img')) {
-          const im = el.querySelector('img');
+        } else if (el.matches('.a-img, .a-graphic-layer')) {
+          const im = el.matches('img') ? el : el.querySelector('img');
           if (!im) continue;
           g.save();
           g.globalAlpha = parseFloat(el.style.opacity || '1') || 1;
@@ -1523,15 +2328,18 @@ async function pageBitmap(pv, src) {
           g.restore();
         } else if (el.matches('.a-text') && el.textContent) {
           const img = await textImage(el);
-          const transform = new DOMMatrixReadOnly(getComputedStyle(el).transform);
-          if (img) g.drawImage(img, parseFloat(el.style.left) * rx, (parseFloat(el.style.top) + transform.f) * ry, el.offsetWidth * rx * transform.a, el.offsetHeight * ry);
+          if (!img) continue;
+          const { a, b, c, d, e, f } = new DOMMatrixReadOnly(getComputedStyle(el).transform);
+          g.save();
+          g.translate(parseFloat(el.style.left) * rx, parseFloat(el.style.top) * ry);
+          g.scale(rx, ry);
+          g.transform(a, b, c, d, e, f);
+          g.drawImage(img, 0, 0, el.offsetWidth, el.offsetHeight);
+          g.restore();
         }
       } catch { /* one mark failing still leaves the page */ }
     }
   }
   const rot = ((pv.entry.rot || 0) % 360 + 360) % 360;
-  const out = rot ? rotateCanvas(base, rot) : base;
-  const blob = await new Promise((resolve) => out.toBlob(resolve, 'image/png'));
-  if (!blob) throw new Error('empty');
-  return blob;
+  return rot ? rotateCanvas(base, rot) : base;
 }
