@@ -2,6 +2,7 @@
 // Context menus, Google web translate, dictionary lookups, text-to-speech, PDF auto-open.
 
 import { getSettings, setSettings } from './shared/settings.js';
+import { warmShield, cosmeticCss, genericCss, filterUrls } from './lib/shield/engine.js';
 import { getElevenKey, synthesize, getSubscription, listSpeechModels, isFreePlan, limitReason, creditCost, resetDue } from './shared/eleven.js';
 
 /* ---------------- Context menus ---------------- */
@@ -272,6 +273,10 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         case 'ink:voices': return reply({ ok: true, data: await chrome.tts.getVoices() });
         case 'ink:settings': return reply({ ok: true, data: s });
         case 'ink:openViewer': await chrome.tabs.create({ url: viewerUrl(msg.file) }); return reply({ ok: true });
+        case 'shield:warm': warmShield(); return reply({ ok: true });
+        case 'shield:cosmetics': return reply({ ok: true, css: await cosmeticCss(msg.url) });
+        case 'shield:generic': return reply({ ok: true, css: await genericCss(msg.url, msg.classes, msg.ids) });
+        case 'shield:filter': return reply({ ok: true, blocked: await filterUrls(msg.url, msg.lines) });
         case 'kodabra:shouldOpenPdf': {
           // The PDF page cannot use chrome.storage, so the decision is made here.
           const url = msg.url || sender.tab?.url || '';

@@ -221,7 +221,22 @@ export function showMenu(x, y, items) {
       m.append(wrap); continue;
     }
     const label = it.sub ? `<span class="mi">${esc(it.label)}<small>${esc(it.sub)}</small></span>` : `<span>${esc(it.label)}</span>`;
-    m.append(h('button', { class: 'menu-item' + (it.danger ? ' danger' : ''), title: it.title || '', onclick: () => run(it.run), html: `${icon(it.icon || 'more')}${label}${it.on ? `<span class="tick">${icon('check')}</span>` : ''}${it.kbd ? `<kbd>${it.kbd}</kbd>` : ''}` }));
+    const button = h('button', { class: 'menu-item' + (it.danger ? ' danger' : ''), title: it.title || '', html: `${icon(it.icon || 'more')}${label}${it.on ? `<span class="tick">${icon('check')}</span>` : ''}${it.kbd ? `<kbd>${it.kbd}</kbd>` : ''}` });
+    button.onclick = () => {
+      if (!it.stay) { run(it.run); return; }
+      it.on = !it.on;
+      button.querySelector('.tick')?.remove();
+      if (it.on) {
+        const tick = document.createElement('span');
+        tick.className = 'tick';
+        tick.innerHTML = icon('check');
+        const kbd = button.querySelector('kbd');
+        if (kbd) button.insertBefore(tick, kbd);
+        else button.append(tick);
+      }
+      it.run(it.on);
+    };
+    m.append(button);
   }
   // open exactly at the pointer; flip left / up when it would leave the window
   m.hidden = false;

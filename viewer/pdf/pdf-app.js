@@ -1,5 +1,5 @@
 // PDF viewer + editor
-import { $, $$, h, icon, ib, esc, uid, clamp, toast, loading, modal, prompt, pickFile, readAsDataURL, downloadBlob, showMenu, selectionMenu, TTS, speakButton, Library, PAGE_THEMES, startLens, formatIconUrl, openSettingsPopup } from '../util.js';
+import { $, $$, h, icon, ib, esc, uid, clamp, toast, loading, modal, prompt, pickFile, readAsDataURL, downloadBlob, showMenu, selectionMenu, TTS, speakButton, Library, PAGE_THEMES, startLens, formatIconUrl, openSettingsPopup, getSettings } from '../util.js';
 import { PdfTools, bbox } from './pdf-tools.js';
 import { buildPdf } from './pdf-export.js';
 import { collectGraphics, graphicAt, graphicAsset, graphicBounds, graphicsSvg, renderGraphicRegion } from './pdf-graphics.js';
@@ -7,6 +7,7 @@ import { outlineLabelAt, readOutlineLabel } from './pdf-outline-text.js';
 import { findTables, tableBorderAt, tableMarkdown } from './pdf-table.js';
 import { imageCanvas, imageCopyMenu } from './pdf-image-copy.js';
 import { PdfReferences } from './pdf-references.js';
+import { openWebPage, linksOpenInSheet, rememberLinksInSheet, hyperlinkMenuItem } from '../web-search.js';
 
 const VECTOR_TOOLS = new Set(['select', 'edittext']);
 
@@ -952,7 +953,12 @@ class PdfApp {
           title: a.url || 'Go to destination', 'aria-label': a.url || 'Go to destination', style: box });
         const item = { box: { x, y, w, h: hh }, url: a.url, dest: a.dest, element: l };
         native.push(item);
-        l.onclick = (e) => { e.preventDefault(); a.url ? open(a.url, '_blank', 'noopener') : this.references.followNative(pv, item, l); };
+        l.onclick = (e) => {
+          e.preventDefault();
+          if (!a.url) { this.references.followNative(pv, item, l); return; }
+          if (linksOpenInSheet() && /^https?:\/\//i.test(a.url)) { openWebPage(a.url, a.url); return; }
+          globalThis.open(a.url, '_blank', 'noopener');
+        };
         links.append(l);
       } else if (a.subtype === 'Widget' && entry.src === 0 && a.fieldName) {
         const el = this.formField(a); if (!el) continue;
@@ -2112,8 +2118,9 @@ class PdfApp {
     finally { loading(false); setTimeout(() => { $$('img', root).forEach((i) => URL.revokeObjectURL(i.src)); root.innerHTML = ''; }, 2000); }
   }
 
-  moreMenu(e) {
+  async moreMenu(e) {
     const r = e.currentTarget.getBoundingClientRect();
+    rememberLinksInSheet(!!(await getSettings()).openLinksInSheet);
     const fs = !!document.fullscreenElement;
     showMenu(r.left, r.bottom + 6, [
       { heading: 'Page colors' },
@@ -2121,6 +2128,7 @@ class PdfApp {
       { heading: 'View' },
       { icon: 'full', label: fs ? 'Exit full screen' : 'Full screen', run: () => window.InkChrome.toggleFull() },
       { icon: 'pages', label: 'Two-page view', on: this.spread, run: () => this.spreadBtn.click() },
+      hyperlinkMenuItem(),
       { heading: 'Pages' },
       { icon: 'merge', label: 'Insert pages from PDF…', run: async () => { const files = await pickFile('application/pdf', true); if (files?.length) this.mergeFiles(files, this.cur + 1); } },
       { icon: 'page-plus', label: 'Insert blank page', run: () => this.insertBlank(this.cur) },
@@ -2331,7 +2339,11 @@ class PdfApp {
     if (!outline?.length) { this.sbBody.innerHTML = '<div class="sb-empty">This document has no outline.</div>'; return; }
     const walk = (items, lvl) => { for (const it of items) {
       const b = h('button', { class: 'toc-item', style: `padding-left:${8 + lvl * 14}px;${it.bold ? 'font-weight:650' : ''}` }, it.title);
-      b.onclick = () => it.url ? open(it.url) : this.goToDest(0, it.dest);
+      b.onclick = () => {
+        if (!it.url) { this.goToDest(0, it.dest); return; }
+        if (linksOpenInSheet() && /^https?:\/\//i.test(it.url)) { openWebPage(it.url, it.url); return; }
+        globalThis.open(it.url, '_blank', 'noopener');
+      };
       this.sbBody.append(b); if (it.items?.length) walk(it.items, lvl + 1);
     } };
     walk(outline, 0);

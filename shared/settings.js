@@ -17,6 +17,7 @@ export const DEFAULTS = {
   pageTheme: 'adaptive',
   searchEngineId: 'google',
   searchEngines: DEFAULT_ENGINES.map((e) => ({ ...e })),
+  openLinksInSheet: false,
 };
 
 const MIRROR = new Set(['bookSettings']);

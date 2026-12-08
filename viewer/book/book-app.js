@@ -1,6 +1,7 @@
 // Reflowable eBook reader (EPUB, MOBI, FB2, TXT)
 import { $, $$, h, icon, ib, esc, uid, clamp, toast, modal, prompt, showMenu, selectionMenu, HL_COLORS, TTS, speakButton, kvGet, kvSet, downloadBlob, getSystemFonts, cachedSystemFonts, SYMBOL_FONT_RE, PAGE_THEMES, startLens, formatIconUrl } from '../util.js';
 import { parseEpub, parseMobi, parseFb2, parseTxt } from './parsers.js';
+import { openWebPage, linksOpenInSheet } from '../web-search.js';
 
 const GAP = 64;
 const FONTS = [['Georgia, serif', 'Georgia'], ['"Palatino Linotype","Book Antiqua",Palatino,serif', 'Palatino'], ['"Iowan Old Style","Charter","Bitstream Charter",serif', 'Charter'],
@@ -397,7 +398,14 @@ class BookReader {
     const mark = e.target.closest('mark.bk-hl');
     if (mark && getSelection().isCollapsed) { this.markMenu(e, mark); return; }
     const a = e.target.closest('a'); if (!a) return;
-    if (a.target === '_blank') return;
+    if (a.target === '_blank') {
+      const href = a.href || '';
+      if (linksOpenInSheet() && /^https?:\/\//i.test(href)) {
+        e.preventDefault();
+        openWebPage(href, href);
+      }
+      return;
+    }
     e.preventDefault();
     const ch = a.dataset.ch != null ? +a.dataset.ch : null, anchor = a.dataset.anchor;
     if (ch == null) return;

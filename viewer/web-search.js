@@ -1,12 +1,40 @@
 // A floating search sheet. Each open uses the default size for that kind of search.
 
-import { getSettings } from '../shared/settings.js';
+import { getSettings, setSettings } from '../shared/settings.js';
 import { activeEngine, searchUrl } from '../shared/search.js';
+import { enablePageShield } from '../lib/shield/network.js';
 
 const icon = (n) => `<svg><use href="#i-${n}"/></svg>`;
 const box = { x: 0, y: 0, w: 0.3, h: 0.7 };
 let frameRule = false;
 let pinned = false;
+let linksInSheet = false;
+
+export function linksOpenInSheet() { return linksInSheet; }
+export function rememberLinksInSheet(on) { linksInSheet = !!on; }
+
+getSettings().then((s) => { linksInSheet = !!s.openLinksInSheet; }).catch(() => {});
+chrome.storage?.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.settings) linksInSheet = !!changes.settings.newValue?.openLinksInSheet;
+});
+
+/** More-menu toggle. Off until the reader is asked to open links in this sheet. */
+export function hyperlinkMenuItem() {
+  return {
+    icon: 'globe',
+    label: 'Open hyperlinks in web popup',
+    on: linksInSheet,
+    stay: true,
+    run: (on) => {
+      rememberLinksInSheet(on);
+      setSettings({ openLinksInSheet: on });
+    },
+  };
+}
+
+function warmShield() {
+  chrome.runtime.sendMessage({ type: 'shield:warm' }).catch(() => {});
+}
 
 function clamp(v, a, b) { return Math.min(b, Math.max(a, v)); }
 
@@ -126,7 +154,13 @@ function panel() {
   root.hidden = true;
   root.innerHTML = `
     <iframe class="ws-frame" title="Web search" referrerpolicy="strict-origin-when-cross-origin" sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-downloads"></iframe>
+    <div class="ws-edge" hidden role="progressbar" aria-label="Loading page"></div>
     <div class="ws-drag"></div>
+    <div class="ws-capsule ws-nav">
+      <button type="button" class="ib off" id="ws-back" title="Back" aria-label="Back">${icon('left')}</button>
+      <button type="button" class="ib off" id="ws-fwd" title="Forward" aria-label="Forward">${icon('right')}</button>
+      <button type="button" class="ib" id="ws-reload" title="Refresh" aria-label="Refresh">${icon('rotate')}</button>
+    </div>
     <div class="ws-capsule">
       <button type="button" class="ib" id="ws-pin" title="Pin to this tab" aria-label="Pin to this tab" aria-pressed="false">${icon('pin')}</button>
       <button type="button" class="ib" id="ws-max" title="Move to new tab" aria-label="Move to new tab">${icon('full')}</button>
@@ -134,11 +168,20 @@ function panel() {
     </div>
     <div class="ws-e"></div><div class="ws-s"></div><div class="ws-se"></div>`;
   document.body.append(root);
+  const frame = root.querySelector('iframe');
+  root.querySelector('#ws-back').onclick = () => driveFrame('back');
+  root.querySelector('#ws-fwd').onclick = () => driveFrame('forward');
+  root.querySelector('#ws-reload').onclick = () => driveFrame('reload');
+  frame.addEventListener('load', () => {
+    driveFrame('query');
+    const src = frame.src || '';
+    if (src && src !== 'about:blank') setPageLoading(false);
+  });
   root.querySelector('#ws-pin').onclick = () => setPin(root, !pinned);
   root.querySelector('#ws-exit').onclick = () => closeSearch();
   root.querySelector('#ws-max').onclick = () => {
     const url = root.dataset.tab;
-    if (url && url.startsWith('https://')) chrome.tabs.create({ url });
+    if (url && /^https?:\/\//i.test(url)) chrome.tabs.create({ url });
     else if (lensShot) openLensTab(lensShot);
   };
   track(root, root.querySelector('.ws-drag'), (ev, start) => {
@@ -173,10 +216,81 @@ function show(mode, pageUrl) {
   return root;
 }
 
+let loadTimer = 0;
+function setPageLoading(on) {
+  const root = document.getElementById('websearch');
+  const edge = root?.querySelector('.ws-edge');
+  if (!edge) return;
+  clearTimeout(loadTimer);
+  edge.hidden = !on;
+  if (on) loadTimer = setTimeout(() => setPageLoading(false), 12000);
+}
+
+function paintNav(root, back, forward) {
+  const backBtn = root.querySelector('#ws-back');
+  const fwdBtn = root.querySelector('#ws-fwd');
+  if (backBtn) backBtn.classList.toggle('off', !back);
+  if (fwdBtn) fwdBtn.classList.toggle('off', !forward);
+}
+
+function resetNav(root) {
+  paintNav(root, false, false);
+}
+
+// The sheet cannot touch a cross-origin page directly. Run history in that
+// frame from the click, which still counts as the user's gesture.
+async function driveFrame(command) {
+  const root = document.getElementById('websearch');
+  const frame = root?.querySelector('iframe');
+  if (command === 'back' || command === 'forward' || command === 'reload') setPageLoading(true);
+  let ran = false;
+  try {
+    const tab = await chrome.tabs.getCurrent();
+    if (tab?.id && chrome.scripting?.executeScript) {
+      const results = await chrome.scripting.executeScript({
+        target: { tabId: tab.id, allFrames: true },
+        world: 'MAIN',
+        injectImmediately: true,
+        args: [command],
+        func: (command) => {
+          const origin = location.ancestorOrigins && location.ancestorOrigins[0];
+          if (!origin || origin.indexOf('chrome-extension://') !== 0) return null;
+          if (location.protocol === 'about:') return null;
+          try {
+            if (command === 'back') history.back();
+            else if (command === 'forward') history.forward();
+            else if (command === 'reload') location.reload();
+          } catch { /* this frame has nowhere to go */ }
+          let back = false;
+          let forward = false;
+          try {
+            if (navigation) {
+              back = !!navigation.canGoBack;
+              forward = !!navigation.canGoForward;
+            }
+          } catch { /* leave both dim */ }
+          return { back, forward };
+        },
+      });
+      const state = results?.map((item) => item.result).find((item) => item && typeof item.back === 'boolean');
+      if (state) {
+        ran = true;
+        if (root && command === 'query') paintNav(root, state.back, state.forward);
+        if (command === 'back' || command === 'forward') setTimeout(() => driveFrame('query'), 300);
+      }
+    }
+  } catch { /* the frame listener below is the fallback */ }
+  if (!ran) {
+    try { frame?.contentWindow?.postMessage({ source: 'kodabra-sheet', type: command }, '*'); } catch { /* the frame is gone */ }
+  }
+}
+
 export function closeSearch() {
   const root = document.getElementById('websearch');
   if (!root) return;
   setPin(root, false);
+  resetNav(root);
+  setPageLoading(false);
   lensStatus(root, false);
   root.hidden = true;
   const frame = root.querySelector('iframe');
@@ -196,14 +310,30 @@ export async function searchWeb(text) {
 /** Open an address in the same phone-sized sheet as Search the web. */
 export async function openWebPage(url, tabUrl) {
   const page = String(url || '');
-  if (!page.startsWith('https://')) return;
+  if (!/^https?:\/\//i.test(page)) return;
+  const frameUrl = page.replace(/^http:\/\//i, 'https://');
   const menu = document.getElementById('ctx-menu');
   if (menu) menu.hidden = true;
-  try { await allowFrame(); } catch { /* the results still load when the site allows framing */ }
+  warmShield();
+  try { await Promise.all([allowFrame(), enablePageShield()]); } catch { /* the page still loads when framing or blocking is unavailable */ }
   const tab = String(tabUrl || page);
-  const root = show('web', tab.startsWith('https://') ? tab : page);
-  frameFor(root).src = page;
+  const tabPage = /^https?:\/\//i.test(tab) ? tab : frameUrl;
+  const root = show('web', tabPage);
+  resetNav(root);
+  setPageLoading(true);
+  frameFor(root).src = frameUrl;
 }
+
+addEventListener('message', (e) => {
+  const data = e.data;
+  if (!data || data.source !== 'kodabra-frame') return;
+  const root = document.getElementById('websearch');
+  const frame = root?.querySelector('iframe');
+  if (!frame || e.source !== frame.contentWindow) return;
+  if (data.type === 'loading') { setPageLoading(true); return; }
+  if (data.type !== 'nav') return;
+  paintNav(root, !!data.back, !!data.forward);
+});
 
 function loadImage(src) {
   return new Promise((resolve, reject) => {

@@ -1,4 +1,5 @@
 import { $, $$, h, icon, esc, toast, loading, Library, fileId, getSettings, setSettings, TTS, readAsDataURL, hideMenu, showMenu, modal, PAGE_THEMES, formatIconUrl, openSettingsPopup } from './util.js';
+import { hyperlinkMenuItem, rememberLinksInSheet } from './web-search.js';
 
 const THEMES = ['light', 'sepia', 'parchment', 'dark', 'black'];
 const ui = {
@@ -66,14 +67,16 @@ $('#btn-theme').onclick = async () => {
   const s = await getSettings();
   chooseTheme(THEMES[(THEMES.indexOf(s.theme) + 1) % THEMES.length]);
 };
-$('#btn-chrome').onclick = (e) => {
+$('#btn-chrome').onclick = async (e) => {
   const r = e.currentTarget.getBoundingClientRect();
+  rememberLinksInSheet(!!(await getSettings()).openLinksInSheet);
   const fs = !!document.fullscreenElement;
   showMenu(r.left, r.bottom + 6, [
     { heading: 'Page colors' },
     { label: 'Page colors', segments: PAGE_THEMES, current: window.InkChrome.pageTheme(), run: (id) => choosePageTheme(id) },
     { heading: 'View' },
     { icon: 'full', label: fs ? 'Exit full screen' : 'Full screen', run: () => window.InkChrome.toggleFull() },
+    hyperlinkMenuItem(),
     '-',
     { icon: 'settings', label: 'Settings', run: () => openSettingsPopup() },
   ]);
