@@ -353,8 +353,34 @@ input.inp:focus,select.sel:focus{outline:2px solid var(--acc-soft);border-color:
 .form-layer textarea.ff{resize:none}
 .form-layer input[type=checkbox].ff,.form-layer input[type=radio].ff{margin:0;accent-color:#3b6cff}
 .link-layer{position:absolute;inset:0;z-index:3;pointer-events:none}
-.link-layer a{position:absolute;pointer-events:auto;cursor:pointer}
+.link-layer a{position:absolute;pointer-events:auto;cursor:pointer;border-bottom:1px solid var(--acc)}
 .link-layer a:hover{background:rgba(91,91,214,.12)}
+.link-layer a.pdf-reference-origin{border-bottom-color:transparent}
+.link-layer a.pdf-reference-origin:hover{background:transparent}
+.pdf-reference-layer{position:absolute;inset:0;z-index:3;pointer-events:none;display:none}
+.pdf-scroll[data-tool=select] .pdf-reference-layer{display:block}
+.pdf-reference-link{position:absolute;pointer-events:none;left:calc(var(--scale-factor)*var(--ref-x));top:calc(var(--scale-factor)*var(--ref-y));width:calc(var(--scale-factor)*var(--ref-w));height:calc(var(--scale-factor)*var(--ref-h));padding:0;background:transparent;border:0;border-bottom:1px solid var(--acc);border-radius:0}
+.pdf-reference-link.over,.pdf-reference-link[aria-expanded=true]{background:var(--acc-soft)}
+.pdf-reference-link:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+.pdf-scroll[data-tool=select].over-reference .textLayer span{cursor:pointer}
+.pdf-citation-card{position:fixed;z-index:500;width:min(430px,calc(100vw - 24px));max-height:calc(100vh - 24px);overflow:auto;border:1px solid var(--line);border-radius:14px;background:var(--pop-solid);color:var(--fg);box-shadow:var(--shadow);font-size:13px;line-height:1.45;overflow-wrap:anywhere}
+.pdf-reference-preview{position:fixed;z-index:499;pointer-events:none;width:max-content;max-width:min(330px,calc(100vw - 24px));max-height:min(140px,calc(100vh - 24px));overflow:hidden;padding:7px 10px;border:1px solid var(--line);border-radius:9px;background:var(--pop-solid);color:var(--fg);box-shadow:0 3px 12px #0002;font-size:12px;line-height:1.4;overflow-wrap:anywhere}
+.pdf-citation-card header{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:12px 12px 8px 15px}
+.pdf-citation-close,.pdf-citation-jump{border:0;background:transparent;color:var(--mut);cursor:pointer}
+.pdf-citation-close{flex:none;display:grid;place-content:center;width:23px;height:23px;border-radius:6px;font-size:21px;line-height:1}
+.pdf-citation-close:hover,.pdf-citation-jump:hover{color:var(--fg);background:var(--soft)}
+.pdf-citation-body{padding:0 15px 10px}
+.pdf-citation-body p{margin:0 0 7px}
+.pdf-citation-body p:last-child{margin-bottom:0}
+.pdf-citation-empty{color:var(--mut)}
+.pdf-citation-card footer{border-top:1px solid var(--line);padding:8px 15px 11px;display:grid;gap:7px}
+.pdf-citation-card footer nav{display:flex;gap:5px 13px;flex-wrap:wrap}
+.pdf-citation-card footer a{color:var(--acc);font-size:12px;text-underline-offset:2px}
+.pdf-citation-jump{justify-self:start;border-radius:6px;padding:4px 7px;color:var(--fg);background:var(--soft);font-size:12px}
+.pdf-reference-return{position:absolute;right:14px;bottom:13px;z-index:8;display:flex;align-items:center;gap:10px;padding:4px 7px 4px 11px;border:1px solid var(--line);border-radius:999px;background:var(--pop-solid);color:var(--mut);box-shadow:0 2px 10px #0002;font-size:12px;cursor:pointer}
+.pdf-reference-return:hover{color:var(--fg)}
+.pdf-reference-x{display:grid;place-content:center;width:19px;height:19px;border-radius:50%;font-size:17px;line-height:1}
+.pdf-reference-return:hover .pdf-reference-x{background:var(--soft)}
 
 /* ============ BOOK ============ */
 .book-wrap{flex:1;position:relative;background:var(--reader-bg);color:var(--reader-fg);overflow:hidden;display:flex;flex-direction:column}

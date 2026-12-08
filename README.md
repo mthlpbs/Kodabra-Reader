@@ -13,6 +13,7 @@ Libraries fetched by setup: pdf.js 4.10.38 (rendering/text), pdf-lib 1.17.1 (sav
 **On any web page** – select text → floating toolbar *or* right-click → **kodabra ▸ Read aloud / Dictionary / Translate (Google)**. The card shows Google web-translate results (auto-detect, 80+ languages, transliteration, alternatives), a dictionary (phonetics, audio, definitions, examples, synonyms) and lets you listen to source or translation.
 
 **PDF editor**
+- **Citations and cross-references** – click reference text in Select Text mode to preview bibliography entries or jump to figures, tables, captions, sections, and footnotes. The return capsule takes you back to your reading position and dismisses itself four pages from the destination
 - Fast lazy rendering, fit width/page/auto zoom, Ctrl+wheel zoom, two-page view, night mode, presentation-friendly fullscreen
 - Thumbnails (drag to reorder, multi-select, rotate, delete, extract), outline/bookmarks, full-text search with hit highlighting, clickable links
 - Annotate: highlight / underline / strikethrough text, freehand pen, rectangle, ellipse, line, arrow, text boxes (fonts, size, bold/italic), sticky-note comments, images, **signatures** (draw / type / upload, saved for reuse), **stamps**, whiteout/redact, eraser

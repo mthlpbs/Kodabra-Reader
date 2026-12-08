@@ -6,6 +6,7 @@ import { collectGraphics, graphicAt, graphicAsset, graphicBounds, graphicsSvg, r
 import { outlineLabelAt, readOutlineLabel } from './pdf-outline-text.js';
 import { findTables, tableBorderAt, tableMarkdown } from './pdf-table.js';
 import { imageCanvas, imageCopyMenu } from './pdf-image-copy.js';
+import { PdfReferences } from './pdf-references.js';
 
 const VECTOR_TOOLS = new Set(['select', 'edittext']);
 
@@ -169,6 +170,7 @@ class PdfApp {
     this.tools = new PdfTools(this);
     view.append(this.scrollEl = h('div', { class: 'pdf-scroll', tabindex: 0 }, this.pagesEl = h('div', { class: 'pdf-pages' })));
     this.tools.buildToolbar(center);
+    this.references = new PdfReferences(this);
     const chromeBtn = $('#btn-chrome'); if (chromeBtn) chromeBtn.hidden = true;
 
     this.undoBtn = ib('undo', 'Undo (Ctrl+Z)', () => this.undo());
@@ -710,11 +712,11 @@ class PdfApp {
         if (updateLayers) {
           const layers = await this.buildPageLayers(entry, page, vp, isCurrent);
           if (!layers || !isCurrent()) return;
-          const { text, annots } = layers;
+          const { text, annots, spans } = layers;
           pv.page = page;
           inner.querySelector('.textLayer')?.remove();
           inner.append(text);
-          this.renderLinksAndForms(pv, vp, annots);
+          this.references.decorate(pv, spans, this.renderLinksAndForms(pv, vp, annots), pdfjsLib.normalizeUnicode);
         }
       }
       inner.querySelector('canvas.pc')?.remove();
@@ -748,7 +750,7 @@ class PdfApp {
     const items = tc.items.filter((it) => typeof it.str === 'string');
     layer.textDivs.forEach((span, index) => this.textRuns.set(span, { item: items[index], index }));
     tl.append(h('div', { class: 'endOfContent', 'aria-hidden': 'true' }));
-    return { text: tl, annots };
+    return { text: tl, annots, spans: layer.textDivs };
   }
 
   renderLinksAndForms(pv, vp, annots) {
@@ -756,13 +758,18 @@ class PdfApp {
     inner.querySelector('.link-layer')?.remove(); inner.querySelector('.form-layer')?.remove();
     const links = h('div', { class: 'link-layer' }), forms = h('div', { class: 'form-layer' });
     const s = this.scale;
+    const native = [];
     for (const a of annots) {
       if (!a.rect) continue;
       const [x1, y1, x2, y2] = vp.convertToViewportRectangle(a.rect);
       const box = { left: Math.min(x1, x2) + 'px', top: Math.min(y1, y2) + 'px', width: Math.abs(x2 - x1) + 'px', height: Math.abs(y2 - y1) + 'px' };
       if (a.subtype === 'Link' && (a.url || a.dest)) {
-        const l = h('a', { title: a.url || 'Go to destination', style: box });
-        l.onclick = (e) => { e.preventDefault(); a.url ? open(a.url, '_blank', 'noopener') : this.goToDest(entry.src, a.dest); };
+        const l = h('a', { href: a.url || '#', target: a.url ? '_blank' : null, rel: a.url ? 'noopener noreferrer' : null,
+          title: a.url || 'Go to destination', 'aria-label': a.url || 'Go to destination', style: box });
+        const item = { box: { x: Math.min(x1, x2) / s, y: Math.min(y1, y2) / s, w: Math.abs(x2 - x1) / s, h: Math.abs(y2 - y1) / s },
+          url: a.url, dest: a.dest, element: l };
+        native.push(item);
+        l.onclick = (e) => { e.preventDefault(); a.url ? open(a.url, '_blank', 'noopener') : this.references.followNative(pv, item, l); };
         links.append(l);
       } else if (a.subtype === 'Widget' && entry.src === 0 && a.fieldName) {
         const el = this.formField(a, s); if (!el) continue;
@@ -771,6 +778,7 @@ class PdfApp {
       }
     }
     inner.append(links, forms);
+    return native;
   }
 
   formField(a, s) {
@@ -810,20 +818,30 @@ class PdfApp {
     return el;
   }
 
+  async resolveDest(src, dest) {
+    const pdf = this.state.docs[src]?.pdf;
+    if (!pdf) return null;
+    const d = typeof dest === 'string' ? await pdf.getDestination(dest) : dest;
+    if (!d || d[0] == null) return null;
+    const index = typeof d[0] === 'object' ? await pdf.getPageIndex(d[0]) : d[0];
+    const entry = this.state.pages.find(p => p.src === src && p.index === index);
+    if (!entry) return null;
+    const mode = d[1]?.name;
+    const x = ['XYZ', 'FitR', 'FitV', 'FitBV'].includes(mode) ? d[2] : null;
+    const y = mode === 'XYZ' ? d[3] : mode === 'FitR' ? d[5] : ['FitH', 'FitBH'].includes(mode) ? d[2] : null;
+    if (x == null && y == null) return { key: entry.key, x: 0, y: 0 };
+    const viewport = (await this.getPage(entry)).getViewport({ scale: 1 });
+    const [left, top] = viewport.convertToPdfPoint(0, 0);
+    const [px, py] = viewport.convertToViewportPoint(x ?? left, y ?? top);
+    return { key: entry.key, x: px, y: py };
+  }
+
   async goToDest(src, dest) {
     try {
-      const pdf = this.state.docs[src].pdf;
-      const d = typeof dest === 'string' ? await pdf.getDestination(dest) : dest;
-      if (!d) return;
-      const idx = typeof d[0] === 'object' ? await pdf.getPageIndex(d[0]) : d[0];
-      const target = this.state.pages.findIndex((p) => p.src === src && p.index === idx);
-      if (target >= 0) {
-        // try to honour the y-coordinate of /XYZ destinations
-        const entry = this.state.pages[target];
-        let yOff = 0;
-        if (d[1]?.name === 'XYZ' && d[3] != null) { const inv = entry.vt; yOff = (inv[3] * d[3] + inv[5]) * this.scale; }
-        this.goTo(target, true, Math.max(0, yOff - 20));
-      }
+      const target = await this.resolveDest(src, dest);
+      if (!target) return;
+      const index = this.state.pages.findIndex(p => p.key === target.key);
+      if (index >= 0) this.goTo(index, true, Math.max(0, target.y * this.scale - 20));
     } catch (e) { console.warn(e); }
   }
 
@@ -839,6 +857,7 @@ class PdfApp {
         const d = b.top <= mid && b.bottom >= mid ? 0 : Math.min(Math.abs(b.top - mid), Math.abs(b.bottom - mid));
         if (d < bestD) { bestD = d; best = i; }
       });
+      this.references?.updateReadingPage(best);
       if (best !== this.cur) {
         this.cur = best; this.pageInput.value = best + 1;
         this.syncThumb();
@@ -2204,6 +2223,7 @@ class PdfApp {
     cancelAnimationFrame(this.zoomRaf);
     removeEventListener('keydown', this.onKey);
     this.selectionEvents?.abort();
+    this.references?.destroy();
     this.resolution?.removeEventListener('change', this.onPixelRatioChange);
     this.tools.destroy(); this.io?.disconnect(); this.thumbIO?.disconnect(); this.ro?.disconnect();
     for (const pv of this.views.values()) pv.rendering?.cancel?.();
