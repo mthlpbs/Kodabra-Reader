@@ -181,7 +181,7 @@ class PdfApp {
       speakButton('Read aloud from this page', () => this.readAloud()),
       ib('print', 'Print (Ctrl+P)', () => this.print()),
       ib('save', 'Save (Ctrl+S)', () => this.save()),
-      ib('more', 'More', (e) => this.moreMenu(e)), h('span', { class: 'sep' }));
+      ib('more', 'More', (e) => this.moreMenu(e)));
 
     status.hidden = false;
     this.pageInput = h('input', { class: 'page-input', value: 1, inputmode: 'numeric', 'aria-label': 'Page number' });

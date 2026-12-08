@@ -22,7 +22,7 @@
 [hidden]{display:none!important}
 html,body{margin:0;height:100%;background:var(--wall);background-attachment:fixed;overflow:hidden}
 /* glass surfaces */
-#topbar,#sidebar,#statusbar,#propbar,.menu,.modal,.settings-pop,.tts-bar,.drop,.comic-strip,.url-row input,.toast,.list-item,.note-pop{
+#topbar,#sidebar,#statusbar,#propbar,.menu,.modal,.settings-pop,.tts-bar,.drop,.comic-strip,.url-row input,.toast,.list-item,.note-pop,.pdf-citation-card,.pdf-reference-preview{
   -webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur)}
 body.at-home #btn-home,body.at-home #btn-sidebar{display:none}
 svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
@@ -31,14 +31,32 @@ input,select,textarea{font:inherit;color:var(--fg)}
 #app{display:flex;flex-direction:column;height:100%}
 
 /* ---------- top bar ---------- */
-#topbar{height:var(--tb-h);display:flex;align-items:center;gap:8px;padding:0 10px;background:var(--panel);border-bottom:1px solid var(--line);flex:none;z-index:20}
+#topbar{min-height:var(--tb-h);display:flex;align-items:center;gap:8px;padding:0 10px;background:var(--panel);border-bottom:1px solid var(--line);flex:none;z-index:20}
 .tb-left,.tb-right{display:flex;align-items:center;gap:2px;min-width:0}
-.tb-left{flex:1 1 0}
-.tb-right{flex:1 1 0;justify-content:flex-end}
+.tb-left{flex:1 1 0;min-width:min-content}
+.tb-right{flex:1 1 0;min-width:max-content;justify-content:flex-end}
 #tb-right-mode{display:flex;align-items:center;gap:2px}
-.tb-center{display:flex;align-items:center;gap:2px;flex:none;max-width:70vw;overflow-x:auto;scrollbar-width:none}
-.doc-title{display:flex;align-items:center;gap:8px;font-weight:650;white-space:nowrap;margin-left:6px;max-width:28vw;min-width:0}
+.tb-center{display:flex;align-items:center;gap:2px;min-width:0}
+.tb-center > .group + .group{margin-inline-start:4px}
+.tb-center > .hint{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.doc-title{display:flex;align-items:center;gap:8px;font-weight:650;white-space:nowrap;margin-left:6px;max-width:28vw;min-width:0;flex:1;width:0}
 .doc-title span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+@media (max-width:1000px){
+  #topbar{
+    display:grid;
+    grid-template:"navigation actions" auto "tools tools" auto / minmax(min-content,1fr) minmax(0,max-content);
+    align-content:center;gap:4px 8px;padding-block:5px;
+    reading-flow:grid-rows;
+  }
+  .tb-left{grid-area:navigation}
+  .tb-right{grid-area:actions;min-width:0;flex-wrap:wrap}
+  #tb-right-mode{min-width:0;flex-wrap:wrap;justify-content:flex-end}
+  .tb-center{grid-area:tools;flex-wrap:wrap;justify-content:center;row-gap:4px}
+  .tb-center:empty,.tb-center:has(> .hint:only-child:empty){display:none}
+  .tb-center > .group{max-width:100%;flex-wrap:wrap;justify-content:center}
+  .tb-center > .group + .group{margin-inline-start:2px}
+  .tb-center .group .ib{width:28px}
+}
 .ib{border:0;background:transparent;width:34px;height:34px;border-radius:8px;display:inline-grid;place-items:center;cursor:pointer;color:var(--mut);flex:none;position:relative}
 .ib:hover{background:var(--soft);color:var(--fg)}
 .ib.on{background:var(--acc-soft);color:var(--acc)}
@@ -275,7 +293,7 @@ input.inp:focus,select.sel:focus{outline:2px solid var(--acc-soft);border-color:
 .pdf-pages{display:flex;flex-direction:column;align-items:center;gap:16px;padding:24px 24px 80px;min-width:min-content}
 .pdf-pages.spread{flex-direction:row;flex-wrap:wrap;justify-content:center;align-content:flex-start}
 .pdf-page{position:relative;background:#fff;box-shadow:var(--page-shadow);flex:none;zoom:var(--pdf-preview-zoom,1)}
-.pdf-page .inner{position:absolute;left:0;top:0;transform-origin:0 0}
+.pdf-page .inner{position:absolute;left:0;top:0;transform-origin:0 0;isolation:isolate}
 .pdf-graphic-selection{position:absolute;pointer-events:none;z-index:6;border:1.5px solid var(--acc);box-shadow:0 0 0 1px var(--acc-fg);left:calc(var(--scale-factor)*var(--graphic-x));top:calc(var(--scale-factor)*var(--graphic-y));width:max(2px,calc(var(--scale-factor)*var(--graphic-w)));height:max(2px,calc(var(--scale-factor)*var(--graphic-h)))}
 .pdf-vector-marquee{background:var(--acc-soft);box-shadow:none;z-index:7}
 .textLayer .covered-table-text{visibility:hidden;pointer-events:none}
@@ -353,34 +371,55 @@ input.inp:focus,select.sel:focus{outline:2px solid var(--acc-soft);border-color:
 .form-layer textarea.ff{resize:none}
 .form-layer input[type=checkbox].ff,.form-layer input[type=radio].ff{margin:0;accent-color:#3b6cff}
 .link-layer{position:absolute;inset:0;z-index:3;pointer-events:none}
-.link-layer a{position:absolute;pointer-events:auto;cursor:pointer;border-bottom:1px solid var(--acc)}
+.link-layer a{position:absolute;pointer-events:auto;cursor:pointer}
 .link-layer a:hover{background:rgba(91,91,214,.12)}
-.link-layer a.pdf-reference-origin{border-bottom-color:transparent}
 .link-layer a.pdf-reference-origin:hover{background:transparent}
-.pdf-reference-layer{position:absolute;inset:0;z-index:3;pointer-events:none;display:none}
-.pdf-scroll[data-tool=select] .pdf-reference-layer{display:block}
-.pdf-reference-link{position:absolute;pointer-events:none;left:calc(var(--scale-factor)*var(--ref-x));top:calc(var(--scale-factor)*var(--ref-y));width:calc(var(--scale-factor)*var(--ref-w));height:calc(var(--scale-factor)*var(--ref-h));padding:0;background:transparent;border:0;border-bottom:1px solid var(--acc);border-radius:0}
+.pdf-reference-layer,.pdf-reference-ink{position:absolute;inset:0;pointer-events:none;display:none}
+.pdf-reference-layer{z-index:3}
+.pdf-reference-ink{z-index:1;--reference-dark:#2e3092;--reference-light:#a9adff}
+[data-page=black] .pdf-reference-ink{--reference-light:#737bd0}
+.pdf-reference-ink.ink-dark{mix-blend-mode:lighten;--reference-tint:var(--reference-dark)}
+.pdf-reference-ink.ink-light{mix-blend-mode:darken;--reference-tint:var(--reference-light)}
+:is([data-page=dark],[data-page=black]) .pdf-reference-ink.ink-dark{mix-blend-mode:darken;--reference-tint:var(--reference-light)}
+:is([data-page=dark],[data-page=black]) .pdf-reference-ink.ink-light{mix-blend-mode:lighten;--reference-tint:var(--reference-dark)}
+.pdf-scroll[data-tool=select] :is(.pdf-reference-layer,.pdf-reference-ink){display:block}
+.pdf-reference-link,.pdf-reference-ink-box{position:absolute;left:calc(var(--scale-factor)*var(--ref-x));top:calc(var(--scale-factor)*var(--ref-y));width:calc(var(--scale-factor)*var(--ref-w));height:calc(var(--scale-factor)*var(--ref-h))}
+.pdf-reference-ink-box{background:var(--reference-tint)}
+.pdf-reference-link{pointer-events:none;padding:0;background:transparent;border:0;border-radius:0}
 .pdf-reference-link.over,.pdf-reference-link[aria-expanded=true]{background:var(--acc-soft)}
 .pdf-reference-link:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
 .pdf-scroll[data-tool=select].over-reference .textLayer span{cursor:pointer}
-.pdf-citation-card{position:fixed;z-index:500;width:min(430px,calc(100vw - 24px));max-height:calc(100vh - 24px);overflow:auto;border:1px solid var(--line);border-radius:14px;background:var(--pop-solid);color:var(--fg);box-shadow:var(--shadow);font-size:13px;line-height:1.45;overflow-wrap:anywhere}
-.pdf-reference-preview{position:fixed;z-index:499;pointer-events:none;width:max-content;max-width:min(330px,calc(100vw - 24px));max-height:min(140px,calc(100vh - 24px));overflow:hidden;padding:7px 10px;border:1px solid var(--line);border-radius:9px;background:var(--pop-solid);color:var(--fg);box-shadow:0 3px 12px #0002;font-size:12px;line-height:1.4;overflow-wrap:anywhere}
-.pdf-citation-card header{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:12px 12px 8px 15px}
-.pdf-citation-close,.pdf-citation-jump{border:0;background:transparent;color:var(--mut);cursor:pointer}
-.pdf-citation-close{flex:none;display:grid;place-content:center;width:23px;height:23px;border-radius:6px;font-size:21px;line-height:1}
-.pdf-citation-close:hover,.pdf-citation-jump:hover{color:var(--fg);background:var(--soft)}
-.pdf-citation-body{padding:0 15px 10px}
+.pdf-citation-card{position:fixed;z-index:500;display:flex;flex-direction:column;width:min(380px,calc(100vw - 24px));max-height:calc(100vh - 24px);overflow:hidden;border:.5px solid var(--line);border-radius:12px;background:var(--menu);color:var(--fg);box-shadow:var(--shadow),var(--glass-edge);font-size:13px;line-height:1.45;overflow-wrap:anywhere}
+.pdf-reference-preview{position:fixed;z-index:499;pointer-events:none;width:max-content;max-width:min(330px,calc(100vw - 24px));max-height:min(140px,calc(100vh - 24px));overflow:hidden;padding:7px 10px;border:.5px solid var(--line);border-radius:10px;background:var(--menu);color:var(--fg);box-shadow:var(--shadow),var(--glass-edge);font-size:12px;line-height:1.4;overflow-wrap:anywhere}
+.pdf-citation-card header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 8px 2px 14px}
+.pdf-citation-card header strong{font-size:13px;font-weight:650;line-height:1.3}
+.pdf-citation-close{flex:none;display:grid;place-content:center;width:20px;height:20px;padding:0;border:0;border-radius:50%;background:var(--soft);color:var(--mut);cursor:pointer}
+.pdf-citation-close svg{width:11px;height:11px}
+.pdf-citation-close:hover{color:var(--fg);background:color-mix(in srgb,var(--fg) 14%,transparent)}
+.pdf-citation-body{overflow:auto;padding:4px 14px 12px}
 .pdf-citation-body p{margin:0 0 7px}
 .pdf-citation-body p:last-child{margin-bottom:0}
 .pdf-citation-empty{color:var(--mut)}
-.pdf-citation-card footer{border-top:1px solid var(--line);padding:8px 15px 11px;display:grid;gap:7px}
-.pdf-citation-card footer nav{display:flex;gap:5px 13px;flex-wrap:wrap}
-.pdf-citation-card footer a{color:var(--acc);font-size:12px;text-underline-offset:2px}
-.pdf-citation-jump{justify-self:start;border-radius:6px;padding:4px 7px;color:var(--fg);background:var(--soft);font-size:12px}
-.pdf-reference-return{position:absolute;right:14px;bottom:13px;z-index:8;display:flex;align-items:center;gap:10px;padding:4px 7px 4px 11px;border:1px solid var(--line);border-radius:999px;background:var(--pop-solid);color:var(--mut);box-shadow:0 2px 10px #0002;font-size:12px;cursor:pointer}
-.pdf-reference-return:hover{color:var(--fg)}
-.pdf-reference-x{display:grid;place-content:center;width:19px;height:19px;border-radius:50%;font-size:17px;line-height:1}
-.pdf-reference-return:hover .pdf-reference-x{background:var(--soft)}
+.pdf-citation-card footer{display:flex;align-items:center;gap:8px;padding:5px 8px 5px 6px;border-top:.5px solid var(--line)}
+.pdf-citation-jump{display:grid;place-items:center;width:28px;height:28px;padding:0;overflow:hidden;border:0;border-radius:7px;background:transparent;color:var(--acc);cursor:pointer}
+.pdf-citation-jump svg{width:16px;height:16px}
+.pdf-citation-jump:hover{background:var(--acc-soft)}
+.pdf-citation-search{display:flex;align-items:center;gap:1px;margin-left:auto}
+.pdf-citation-engine{display:grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:7px;background:transparent;cursor:pointer}
+.pdf-citation-engine:hover{background:var(--soft)}
+.pdf-citation-engine svg{width:16px;height:16px;stroke:none}
+.pdf-citation-engine svg *{stroke:none}
+.pdf-citation-close:focus-visible,.pdf-citation-jump:focus-visible,.pdf-citation-engine:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+.pdf-reference-return{position:absolute;left:50%;bottom:18px;z-index:40;display:flex;align-items:center;gap:2px;padding:4px;border:.5px solid var(--line);border-radius:999px;background:var(--pop-solid);color:var(--fg);box-shadow:var(--shadow);transform:translateX(-50%);animation:pop .18s ease-out}
+#view:has(.tts-bar) .pdf-reference-return{bottom:68px}
+.pdf-reference-back{display:flex;align-items:center;gap:6px;border:0;border-radius:999px;background:transparent;color:var(--fg);cursor:pointer;padding:6px 10px 6px 8px;font-size:13px;font-weight:650}
+.pdf-reference-back svg{width:16px;height:16px;color:var(--acc)}
+.pdf-reference-back:hover{background:var(--soft)}
+.pdf-reference-dismiss{display:grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--fg);cursor:pointer}
+.pdf-reference-dismiss svg{width:14px;height:14px}
+.pdf-reference-dismiss:hover{color:var(--fg);background:var(--soft)}
+.pdf-reference-back:focus-visible,.pdf-reference-dismiss:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+@media (prefers-reduced-motion:reduce){.pdf-reference-return{animation:none}}
 
 /* ============ BOOK ============ */
 .book-wrap{flex:1;position:relative;background:var(--reader-bg);color:var(--reader-fg);overflow:hidden;display:flex;flex-direction:column}

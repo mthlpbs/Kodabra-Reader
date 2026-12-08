@@ -1,25 +1,32 @@
-import { clamp, h, toast } from '../util.js';
+import { clamp, h, icon, toast } from '../util.js';
+import { openWebPage } from '../web-search.js';
 import { matchesCitation, readReferencePage, readTableLinks } from './pdf-reference-text.js';
 
+const queryText = (query) => encodeURIComponent(String(query || '').trim().slice(0, 500));
 const SEARCHES = [
-  ['Google', 'https://www.google.com/search', 'q'],
-  ['Google Scholar', 'https://scholar.google.com/scholar', 'q'],
-  ['Wikipedia', 'https://en.wikipedia.org/w/index.php', 'search'],
-  ['Grokipedia', 'https://grokipedia.com/search', 'q'],
+  ['Google', (query) => [`https://www.google.com/search?q=${queryText(query)}&igu=1`, `https://www.google.com/search?q=${queryText(query)}`]],
 ];
+const MARKS = {
+  Google: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.4h6.5a5.5 5.5 0 0 1-2.4 3.6v3h3.9c2.3-2.1 3.5-5.2 3.5-8.7z"/><path fill="#34A853" d="M12 24c3.2 0 5.9-1.1 7.9-2.9l-3.9-3c-1.1.7-2.4 1.2-4 1.2-3.1 0-5.7-2.1-6.6-4.9H1.4v3.1C3.4 21.5 7.4 24 12 24z"/><path fill="#FBBC05" d="M5.4 14.4A7.2 7.2 0 0 1 5 12c0-.8.1-1.6.4-2.4V6.5H1.4A12 12 0 0 0 0 12c0 1.9.5 3.8 1.4 5.5l4-3.1z"/><path fill="#EA4335" d="M12 4.8c1.7 0 3.3.6 4.5 1.7l3.4-3.4C17.9 1.1 15.2 0 12 0 7.4 0 3.4 2.5 1.4 6.5l4 3.1C6.3 6.8 8.9 4.8 12 4.8z"/></svg>',
+};
 const FIGURES = new Set(['figure', 'chart', 'scheme', 'plate', 'caption']);
-
-function searchLinks(query) {
-  return SEARCHES.map(([name, base, parameter]) => {
-    const url = new URL(base);
-    url.searchParams.set(parameter, query);
-    return h('a', { href: url.href, target: '_blank', rel: 'noopener noreferrer' }, name);
-  });
-}
+const DARK_TINT = [46, 48, 146];
+const LIGHT_TINT = [169, 173, 255];
+const rgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+const brightness = c => c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722;
 
 function overlap(a, b) {
   return Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) *
     Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+}
+
+function setReferenceBounds(element, box) {
+  for (const axis of ['x', 'y', 'w', 'h']) element.style.setProperty(`--ref-${axis}`, `${box[axis]}px`);
+}
+
+function intersect(a, b) {
+  const x = Math.max(a.x, b.x), y = Math.max(a.y, b.y);
+  return { x, y, w: Math.min(a.x + a.w, b.x + b.w) - x, h: Math.min(a.y + a.h, b.y + b.h) - y };
 }
 
 /** A read-only index over the local PDF and UI for following its references. */
@@ -34,8 +41,7 @@ export class PdfReferences {
     const scroll = app.scrollEl;
     this.card = h('section', { class: 'pdf-citation-card', role: 'dialog', 'aria-label': 'Citation', hidden: true });
     this.preview = h('div', { id: 'pdf-reference-preview', class: 'pdf-reference-preview', role: 'tooltip', hidden: true });
-    this.capsule = h('button', { class: 'pdf-reference-return', type: 'button', hidden: true,
-      'aria-label': 'Return to previous reading position', title: 'Return to previous reading position', onclick: () => this.goBack() });
+    this.capsule = h('div', { class: 'pdf-reference-return', hidden: true, role: 'status' });
     app.ui.view.append(this.card, this.preview, this.capsule);
 
     // Link outlines are drawn above the paper, while the PDF.js text layer remains selectable.
@@ -107,8 +113,26 @@ export class PdfReferences {
   async decorate(pv, spans, native, normalize) {
     const model = await this.pageModel(pv.entry);
     if (this.app.views.get(pv.key) !== pv || !spans[0]?.isConnected) return;
-    pv.inner.querySelector('.pdf-reference-layer')?.remove();
+    pv.inner.querySelectorAll('.pdf-reference-layer, .pdf-reference-ink').forEach(layer => layer.remove());
     const layer = h('div', { class: 'pdf-reference-layer' });
+    const darkInk = h('div', { class: 'pdf-reference-ink ink-dark', 'aria-hidden': 'true' });
+    const lightInk = h('div', { class: 'pdf-reference-ink ink-light', 'aria-hidden': 'true' });
+    const tintedLinks = new Set();
+    const boxesFor = range => [...range.getClientRects()].filter(r => r.width > 0 && r.height > 0).map(r => {
+      const [x1, y1] = this.app.toLocal({ clientX: r.left, clientY: r.top }, pv);
+      const [x2, y2] = this.app.toLocal({ clientX: r.right, clientY: r.bottom }, pv);
+      return { x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x1 - x2), h: Math.abs(y1 - y2) };
+    });
+    const tint = box => {
+      const { fg, bg } = this.app.sampleColors(pv, box.x, box.y, box.w, box.h);
+      const paper = rgb(bg), ink = rgb(fg);
+      const light = brightness(ink) > brightness(paper);
+      // Leave the paper alone when its color would change under the blend.
+      if (!paper.every((channel, i) => light ? channel <= LIGHT_TINT[i] : channel >= DARK_TINT[i])) return;
+      const mark = h('span', { class: 'pdf-reference-ink-box' });
+      setReferenceBounds(mark, box);
+      (light ? lightInk : darkInk).append(mark);
+    };
     pv.referenceHits = [];
     const displayed = spans.map(span => this.app.textRuns.get(span)?.item);
     const tables = readTableLinks(displayed, pv.page.getViewport({ scale: 1 }));
@@ -124,11 +148,7 @@ export class PdfReferences {
         const range = document.createRange();
         range.setStart(text, offset(part.from));
         range.setEnd(text, offset(part.to));
-        return [...range.getClientRects()].filter(r => r.width > 0 && r.height > 0).map(r => {
-          const [x1, y1] = this.app.toLocal({ clientX: r.left, clientY: r.top }, pv);
-          const [x2, y2] = this.app.toLocal({ clientX: r.right, clientY: r.bottom }, pv);
-          return { x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x1 - x2), h: Math.abs(y1 - y2) };
-        });
+        return boxesFor(range);
       });
       if (!boxes.length) continue;
       const authored = native.find(n => boxes.some(b => overlap(b, n.box) > b.w * b.h * 0.46));
@@ -136,6 +156,8 @@ export class PdfReferences {
       const isDestinationLabel = model.targets.some(target => target.kind === reference.kind && target.number === reference.number &&
         Math.abs(first.x - target.x) <= 3 && first.y < target.bottom && first.y + first.h > target.y);
       if (isDestinationLabel && !authored) continue;
+      boxes.forEach(tint);
+      if (authored) tintedLinks.add(authored);
       if (authored?.url && reference.kind !== 'table') continue;
       const item = { ...reference, native: authored?.dest };
       if (authored && !authored.reference) {
@@ -154,12 +176,23 @@ export class PdfReferences {
           button.onfocus = () => { if (button.matches(':focus-visible')) this.schedulePreview(pv, item, button); };
           button.onblur = () => { if (this.previewAnchor === button) this.closePreview(); };
         }
-        for (const axis of ['x', 'y', 'w', 'h']) button.style.setProperty(`--ref-${axis}`, `${b[axis]}px`);
+        setReferenceBounds(button, b);
         pv.referenceHits.push({ ...b, pv, button, reference: item, primary: authored?.element || button });
         layer.append(button);
       }
     }
-    pv.inner.append(layer);
+    // Authored links can have a large click rectangle or cover an image. Use only the text inside them.
+    const remaining = native.filter(link => !tintedLinks.has(link));
+    if (remaining.length) for (const span of spans) {
+      if (!span.textContent.trim()) continue;
+      const range = document.createRange();
+      range.selectNodeContents(span);
+      for (const box of boxesFor(range)) for (const link of remaining) {
+        const clipped = intersect(box, link.box);
+        if (clipped.w > 0 && clipped.h > box.h * 0.5) tint(clipped);
+      }
+    }
+    pv.inner.append(...[darkInk, lightInk].filter(ink => ink.childElementCount), layer);
   }
 
   hit(e) {
@@ -299,8 +332,11 @@ export class PdfReferences {
     this.app.pageInput.value = index + 1;
     this.app.syncThumb();
     this.origin = { ...source, destination: target.key, landingOffset: (scroll.scrollTop - pv.outer.offsetTop) / s };
-    this.capsule.replaceChildren(h('span', {}, `Back to page ${source.pageNumber}`), h('span', { class: 'pdf-reference-x', 'aria-hidden': 'true' }, '×'));
-    this.capsule.title = label ? `Return to previous reading position · ${label}` : 'Return to previous reading position';
+    const backLabel = `Back to page ${source.pageNumber}`;
+    this.capsule.replaceChildren(
+      h('button', { class: 'pdf-reference-back', type: 'button', title: label ? `${backLabel} · ${label}` : backLabel, onclick: () => this.goBack(), html: icon('left') }, backLabel),
+      h('button', { class: 'pdf-reference-dismiss', type: 'button', 'aria-label': 'Dismiss', title: 'Dismiss', onclick: () => this.hideReturn(), html: icon('x') }),
+    );
     this.capsule.hidden = false;
   }
 
@@ -312,7 +348,7 @@ export class PdfReferences {
     if (page && Math.abs(index - targetIndex) < 4) return;
     const scroll = this.app.scrollEl;
     if (page && Math.abs(scroll.scrollTop - page.outer.offsetTop - landingOffset * this.app.scale) < 2) return;
-    const wasFocused = document.activeElement === this.capsule;
+    const wasFocused = this.capsule.contains(document.activeElement);
     this.hideReturn();
     if (wasFocused) scroll.focus({ preventScroll: true });
   }
@@ -341,16 +377,25 @@ export class PdfReferences {
     const focus = this.card.hidden || this.card.contains(document.activeElement);
     this.cardAnchor = anchor;
     this.card.setAttribute('aria-label', `Citation ${reference.label}`);
-    const close = h('button', { class: 'pdf-citation-close', type: 'button', 'aria-label': 'Close citation', onclick: () => this.closeCard(true) }, '×');
+    const close = h('button', { class: 'pdf-citation-close', type: 'button', 'aria-label': 'Close', title: 'Close', onclick: () => this.closeCard(true), html: icon('x') });
     const body = h('div', { class: 'pdf-citation-body', 'aria-live': 'polite' });
     if (loading) body.append(h('p', { class: 'pdf-citation-empty' }, 'Finding the reference…'));
     else if (!entries.length) body.append(h('p', { class: 'pdf-citation-empty' }, 'No matching bibliography entry found in this PDF.'));
     for (const entry of entries) body.append(h('p', {}, entry.text));
     const target = entries[0] || native;
     const query = entries.length === 1 && entries[0].query ? entries[0].query : entries.length ? entries.map(e => e.query || e.text).join(' ') : reference.label;
-    this.card.replaceChildren(h('header', {}, h('strong', {}, reference.label), close), body,
-      h('footer', {}, ...(target ? [h('button', { class: 'pdf-citation-jump', type: 'button', onclick: () => this.jump(target, source) }, 'Go to reference')] : []),
-        h('nav', { 'aria-label': 'Search for this reference' }, searchLinks(query))));
+    const footer = h('footer', {});
+    if (target) footer.append(h('button', { class: 'pdf-citation-jump', type: 'button', title: 'Go to reference', 'aria-label': 'Go to reference', html: icon('book'), onclick: () => this.jump(target, source) }));
+    const details = entries.map(entry => entry.text).filter(Boolean).join('\n\n') || (!loading ? reference.label : '');
+    if (details) footer.append(h('button', { class: 'pdf-citation-jump', type: 'button', title: 'Copy reference', 'aria-label': 'Copy reference', html: icon('copy'), onclick: async () => {
+      try { await navigator.clipboard.writeText(details); toast('Copied reference'); }
+      catch { toast('Could not copy the reference', 'err'); }
+    } }));
+    footer.append(h('div', { class: 'pdf-citation-search', role: 'group', 'aria-label': 'Search for this reference' }, SEARCHES.map(([name, address]) => h('button', {
+      type: 'button', class: 'pdf-citation-engine', title: name, 'aria-label': `Search ${name}`, html: MARKS[name],
+      onclick: () => { const [page, tab] = address(query); this.closeCard(true); openWebPage(page, tab || page); },
+    }))));
+    this.card.replaceChildren(h('header', {}, h('strong', {}, reference.label), close), body, footer);
     this.card.hidden = false;
     anchor?.setAttribute('aria-expanded', 'true');
     this.placeCard();

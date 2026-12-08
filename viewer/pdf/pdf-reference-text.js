@@ -107,7 +107,7 @@ function readInline(lines, tablesOnly = false) {
       const number = decodeSuper(m[0]);
       addReference(matches, parts, m.index, m.index + m[0].length, { kind: 'footnote', label: `Footnote ${number}`, number });
     }
-    for (const m of text.matchAll(new RegExp(`\\b(${LABEL})\\s*\\(?(${NUMBER}|[A-Z])\\)?(?=$|[\\s,.;:–—)\\]])`, 'gi'))) {
+    for (const m of text.matchAll(new RegExp(`\\b(${LABEL})\\s*\\(?(${NUMBER}|[A-Z])\\)?(?=$|[\\s,.;:–—()\\]\\-])`, 'gi'))) {
       const kind = kindOf(m[1]);
       if (/^[a-z]$/i.test(m[2]) && !['appendix', 'section'].includes(kind)) continue;
       const label = m[0].trim();

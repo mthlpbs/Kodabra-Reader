@@ -189,12 +189,20 @@ export function closeSearch() {
 export async function searchWeb(text) {
   const q = String(text || '').trim();
   if (!q) return;
+  const engine = activeEngine(await getSettings());
+  return openWebPage(searchUrl(engine, q), searchUrl(engine, q, { embed: false }));
+}
+
+/** Open an address in the same phone-sized sheet as Search the web. */
+export async function openWebPage(url, tabUrl) {
+  const page = String(url || '');
+  if (!page.startsWith('https://')) return;
   const menu = document.getElementById('ctx-menu');
   if (menu) menu.hidden = true;
   try { await allowFrame(); } catch { /* the results still load when the site allows framing */ }
-  const engine = activeEngine(await getSettings());
-  const root = show('web', searchUrl(engine, q, { embed: false }));
-  frameFor(root).src = searchUrl(engine, q);
+  const tab = String(tabUrl || page);
+  const root = show('web', tab.startsWith('https://') ? tab : page);
+  frameFor(root).src = page;
 }
 
 function loadImage(src) {

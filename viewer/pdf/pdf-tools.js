@@ -151,7 +151,7 @@ export class PdfTools {
     container.append(grp);
     this.btns = {};
     for (const t of TOOLS) {
-      if (t === '|') { grp = h('div', { class: 'group', style: 'margin-left:6px' }); container.append(grp); continue; }
+      if (t === '|') { grp = h('div', { class: 'group' }); container.append(grp); continue; }
       const b = ib(t.icon, t.title, () => this.setTool(t.id));
       this.btns[t.id] = b; grp.append(b);
     }
