@@ -292,8 +292,9 @@ input.inp:focus,select.sel:focus{outline:2px solid var(--acc-soft);border-color:
 .pdf-scroll.edit-text-mode .textLayer{user-select:none}
 .pdf-pages{display:flex;flex-direction:column;align-items:center;gap:16px;padding:24px 24px 80px;min-width:min-content}
 .pdf-pages.spread{flex-direction:row;flex-wrap:wrap;justify-content:center;align-content:flex-start}
-.pdf-page{position:relative;background:#fff;box-shadow:var(--page-shadow);flex:none;zoom:var(--pdf-preview-zoom,1)}
-.pdf-page .inner{position:absolute;left:0;top:0;transform-origin:0 0;isolation:isolate}
+.pdf-page{position:relative;background:#fff;box-shadow:var(--page-shadow);flex:none;contain:layout style;width:calc(var(--page-w) * var(--pdf-preview-zoom,1));height:calc(var(--page-h) * var(--pdf-preview-zoom,1))}
+.pdf-page .inner{position:absolute;left:0;top:0;transform-origin:0 0;scale:var(--pdf-preview-zoom,1);isolation:isolate}
+.pdf-scroll.zooming .pdf-page.rendered .inner{will-change:transform,scale}
 .pdf-graphic-selection{position:absolute;pointer-events:none;z-index:6;border:1.5px solid var(--acc);box-shadow:0 0 0 1px var(--acc-fg);left:calc(var(--scale-factor)*var(--graphic-x));top:calc(var(--scale-factor)*var(--graphic-y));width:max(2px,calc(var(--scale-factor)*var(--graphic-w)));height:max(2px,calc(var(--scale-factor)*var(--graphic-h)))}
 .pdf-vector-marquee{background:var(--acc-soft);box-shadow:none;z-index:7}
 .textLayer .covered-table-text{visibility:hidden;pointer-events:none}

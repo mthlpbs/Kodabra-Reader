@@ -98,6 +98,11 @@ class PdfApp {
     this.ctx = ctx; this.ui = ctx.ui;
     this.state = { docs: [], pages: [], annots: {}, forms: {} };
     this.views = new Map();
+    this.renderQueue = new Set();
+    this.renderedViews = new Set();
+    this.activeRenders = 0;
+    this.renderPumpScheduled = false;
+    this.pumpBurst = false;
     this.graphicRequest = 0;
     this.graphicSelection = new Map();
     this.scale = 1; this.zoomMode = 'auto';
@@ -217,7 +222,7 @@ class PdfApp {
 
     // scrolling / current page
     this.scrollEl.addEventListener('scroll', () => this.onScroll(), { passive: true });
-    this.io = new IntersectionObserver((ents) => { for (const e of ents) if (e.isIntersecting) this.renderPage(this.views.get(e.target.dataset.key)); }, { root: this.scrollEl, rootMargin: '600px 0px' });
+    this.io = new IntersectionObserver((ents) => { for (const e of ents) if (e.isIntersecting) this.renderPage(this.views.get(e.target.dataset.key)); }, { root: this.scrollEl, rootMargin: '300px 0px' });
 
     // Chromium also reports trackpad pinch as Ctrl+wheel.
     this.scrollEl.addEventListener('wheel', (e) => {
@@ -504,7 +509,8 @@ class PdfApp {
     const anchor = this.captureScroll();
     const keepPage = this.cur || 0;
     this.io?.disconnect();
-    for (const pv of this.views.values()) pv.rendering?.cancel?.();
+    this.cancelRenders();
+    this.renderedViews.clear();
     this.views.clear(); this.pagesEl.innerHTML = '';
     if (this.zoomMode !== 'custom') this.scale = this.computeScale(this.zoomMode);
     this.state.pages.forEach((entry, i) => {
@@ -530,12 +536,18 @@ class PdfApp {
     this.sidebarRefresh();
   }
 
-  sizeView(pv) {
-    const s = this.scale, W = pv.bw * s, H = pv.bh * s, r = pv.entry.rot || 0, swap = r % 180 !== 0;
-    Object.assign(pv.outer.style, { width: (swap ? H : W) + 'px', height: (swap ? W : H) + 'px' });
+  sizeInner(pv) {
+    const s = this.scale, W = pv.bw * s, H = pv.bh * s, r = pv.entry.rot || 0;
     pv.inner.style.width = W + 'px'; pv.inner.style.height = H + 'px';
     pv.inner.style.transform = r === 90 ? `translate(${H}px,0) rotate(90deg)` : r === 180 ? `translate(${W}px,${H}px) rotate(180deg)` : r === 270 ? `translate(0,${W}px) rotate(270deg)` : '';
     pv.inner.style.setProperty('--scale-factor', s); pv.inner.style.setProperty('--total-scale-factor', s); pv.inner.style.setProperty('--user-unit', 1);
+  }
+
+  sizeView(pv) {
+    const s = this.scale, W = pv.bw * s, H = pv.bh * s, r = pv.entry.rot || 0, swap = r % 180 !== 0;
+    pv.outer.style.setProperty('--page-w', (swap ? H : W) + 'px');
+    pv.outer.style.setProperty('--page-h', (swap ? W : H) + 'px');
+    if (pv.rendered || pv.annotLayer || pv.inner.hasChildNodes()) this.sizeInner(pv);
   }
 
   computeScale(mode) {
@@ -568,14 +580,17 @@ class PdfApp {
     const target = clamp(base * factor, 0.1, 8);
     if (target === base) return;
 
-    const samePoint = previous?.point?.x === point.x && previous?.point?.y === point.y;
+    const samePoint = previous?.anchor && previous?.point && Math.hypot(previous.point.x - point.x, previous.point.y - point.y) <= 4;
     this.zoomMode = 'custom';
     this.zoomMotion = { pinch: true, target, current, point, anchor: samePoint ? previous.anchor : null };
-    if (!previous) this.scrollEl.classList.add('zooming');
+    if (!previous) {
+      this.cancelRenders();
+      this.scrollEl.classList.add('zooming');
+    }
     // Coalesce gesture input within a frame and rasterize only after it goes quiet.
     if (!this.zoomRaf) this.zoomRaf = requestAnimationFrame(this.animateZoom);
     clearTimeout(this.pinchTimer);
-    this.pinchTimer = setTimeout(() => this.finishZoom(), 100);
+    this.pinchTimer = setTimeout(() => this.finishZoom(), 160);
   }
   animateScale(target) {
     const previous = this.zoomMotion;
@@ -590,6 +605,7 @@ class PdfApp {
       target, from, current: from, requested: performance.now(),
       anchor: previous?.pinch ? null : previous?.anchor,
     };
+    if (!previous) this.cancelRenders();
     this.scrollEl.classList.add('zooming');
     this.zoomBtn.textContent = Math.round(target * 100) + '%';
     if (!this.zoomRaf) this.zoomRaf = requestAnimationFrame(this.animateZoom);
@@ -608,7 +624,7 @@ class PdfApp {
       motion.current = motion.from * (motion.target / motion.from) ** (1 - (1 - progress) ** 3);
       this.zoomRaf = requestAnimationFrame(this.animateZoom);
     }
-    // Scale each page so the flex layout keeps its gaps and padding during the preview.
+    // Resize outer boxes via CSS vars and scale .inner on the compositor without reflowing page contents.
     this.pagesEl.style.setProperty('--pdf-preview-zoom', motion.current / this.scale);
     this.placeZoomAnchor(motion.anchor);
   };
@@ -616,13 +632,24 @@ class PdfApp {
     const viewport = this.scrollEl.getBoundingClientRect();
     const x = point?.x ?? viewport.left + this.scrollEl.clientWidth / 2;
     const y = point?.y ?? viewport.top + 1;
-    const page = document.elementFromPoint(x, y)?.closest('.pdf-page')
-      ?? this.views.get(this.state.pages[this.cur]?.key)?.outer;
+    let page = document.elementFromPoint(x, y)?.closest('.pdf-page');
+    if (!page) {
+      let bestDist = Infinity;
+      for (const pv of this.views.values()) {
+        const r = pv.outer.getBoundingClientRect();
+        if (r.bottom < viewport.top - 100 || r.top > viewport.bottom + 100) continue;
+        const dx = x < r.left ? r.left - x : x > r.right ? x - r.right : 0;
+        const dy = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
+        const d = dx * dx + dy * dy;
+        if (d < bestDist) { bestDist = d; page = pv.outer; }
+      }
+      page ??= this.views.get(this.state.pages[this.cur]?.key)?.outer;
+    }
     if (!page) return null;
     const rect = page.getBoundingClientRect();
     const px = clamp(x, rect.left, rect.right);
     const py = clamp(y, rect.top, rect.bottom);
-    return { page, x: px, y: py, fx: (px - rect.left) / rect.width, fy: (py - rect.top) / rect.height };
+    return { page, x: px, y: py, fx: (px - rect.left) / (rect.width || 1), fy: (py - rect.top) / (rect.height || 1) };
   }
   placeZoomAnchor(anchor) {
     if (!anchor) return;
@@ -647,14 +674,19 @@ class PdfApp {
     this.placeZoomAnchor(anchor);
     this.scrollEl.classList.remove('zooming');
     this.zoomBtn.textContent = Math.round(s * 100) + '%';
+    this.pruneOffscreenViews();
     this.rerenderVisible(changed);
     this.onScroll();
   }
   rerenderVisible(updateAnnotations = false) {
     const r = this.scrollEl.getBoundingClientRect();
+    const visible = [];
     for (const pv of this.views.values()) {
       const b = pv.outer.getBoundingClientRect();
-      if (b.bottom <= r.top - 600 || b.top >= r.bottom + 600) continue;
+      if (b.bottom <= r.top - 320 || b.top >= r.bottom + 320) continue;
+      visible.push(pv);
+    }
+    for (const pv of visible) {
       if (updateAnnotations && pv.annotLayer) this.tools.render(pv);
       this.renderPage(pv);
     }
@@ -662,8 +694,7 @@ class PdfApp {
 
   async getPage(entry) { return this.state.docs[entry.src].pdf.getPage(entry.index + 1); }
 
-  async renderPage(pv) {
-    if (!pv || this.zoomMotion) return;
+  pageRenderSpec(pv) {
     const scale = this.scale;
     const dpr = window.devicePixelRatio || 1;
     const rect = pv.outer.getBoundingClientRect();
@@ -676,22 +707,155 @@ class PdfApp {
     const limit = Math.min(1, Math.sqrt(16e6 / (pixelWidth * pixelHeight)));
     const width = Math.max(1, Math.floor(pixelWidth * limit));
     const height = Math.max(1, Math.floor(pixelHeight * limit));
-    const key = `${scale}:${width}:${height}`;
-    if (pv.rendering?.key === key) return pv.rendering.promise;
+    const wantLayers = scale >= 0.3 || !!this.search.q;
+    const key = `${scale}:${width}:${height}:${wantLayers ? 1 : 0}`;
+    return { key, scale, width, height, wantLayers };
+  }
+
+  cancelRenders() {
+    this.renderQueue.clear();
+    this.pumpBurst = false;
+    for (const pv of this.views.values()) {
+      if (pv.queued) { pv.queued.resolve(); pv.queued = null; }
+      pv.rendering?.cancel?.();
+      pv.rendering = null;
+    }
+  }
+
+  canEvictView(pv) {
+    if (!pv || pv.updatingGraphics || this.graphicPage === pv.key) return false;
+    if (this.tools.selected?.key === pv.key) return false;
+    if (pv.inner.querySelector('[contenteditable="true"]')) return false;
+    const active = document.activeElement;
+    if (active && pv.inner.contains(active)) return false;
+    const sel = getSelection();
+    if (sel?.rangeCount && !sel.isCollapsed) {
+      if (pv.inner.contains(sel.anchorNode) || pv.inner.contains(sel.focusNode)) return false;
+    }
+    return true;
+  }
+
+  evictView(pv) {
+    this.renderQueue.delete(pv);
+    if (pv.queued) { pv.queued.resolve(); pv.queued = null; }
     pv.rendering?.cancel?.();
     pv.rendering = null;
-    if (pv.rendered?.key === key) return;
+    pv.rendered = null;
+    pv.textLayer = null;
+    pv.annotLayer = null;
+    pv.referenceHits = null;
+    pv.outer.classList.remove('rendered');
+    pv.inner.replaceChildren();
+  }
 
-    const render = pv.rendering = { key, scale, width, height };
+  pruneOffscreenViews() {
+    const MAX_RENDERED = 12;
+    if (this.renderedViews.size <= MAX_RENDERED) return;
+    const r = this.scrollEl.getBoundingClientRect();
+    const margin = Math.max(1200, r.height * 1.5);
+    const candidates = [];
+    for (const pv of this.renderedViews) {
+      const b = pv.outer.getBoundingClientRect();
+      const dist = b.bottom < r.top ? r.top - b.bottom : b.top > r.bottom ? b.top - r.bottom : 0;
+      if (dist > margin && this.canEvictView(pv)) candidates.push({ pv, dist });
+    }
+    candidates.sort((a, b) => b.dist - a.dist);
+    let excess = this.renderedViews.size - MAX_RENDERED;
+    for (const { pv } of candidates) {
+      if (excess-- <= 0) break;
+      this.renderedViews.delete(pv);
+      this.evictView(pv);
+    }
+  }
+
+  scheduleRenderPump() {
+    if (this.renderPumpScheduled || this.zoomMotion || !this.renderQueue.size) return;
+    this.renderPumpScheduled = true;
+    const run = () => {
+      this.renderPumpScheduled = false;
+      this.pumpRenderQueue();
+    };
+    if (this.activeRenders === 0 && !this.pumpBurst) queueMicrotask(run);
+    else requestAnimationFrame(run);
+  }
+
+  pumpRenderQueue() {
+    if (this.zoomMotion || !this.renderQueue.size) { this.pumpBurst = false; return; }
+    const MAX_CONCURRENT = 2;
+    if (this.activeRenders >= MAX_CONCURRENT) return;
+    const r = this.scrollEl.getBoundingClientRect();
+    const midX = (r.left + r.right) / 2;
+    const midY = (r.top + r.bottom) / 2;
+    const candidates = [];
+    for (const pv of [...this.renderQueue]) {
+      if (this.views.get(pv.key) !== pv) {
+        this.renderQueue.delete(pv);
+        if (pv.queued) { pv.queued.resolve(); pv.queued = null; }
+        continue;
+      }
+      const b = pv.outer.getBoundingClientRect();
+      if (b.bottom <= r.top - 320 || b.top >= r.bottom + 320) {
+        this.renderQueue.delete(pv);
+        if (pv.queued) { pv.queued.resolve(); pv.queued = null; }
+        continue;
+      }
+      const dx = (b.left + b.right) / 2 - midX;
+      const dy = (b.top + b.bottom) / 2 - midY;
+      candidates.push({ pv, dist: dx * dx + dy * dy });
+    }
+    candidates.sort((a, b) => a.dist - b.dist);
+    for (const { pv } of candidates) {
+      if (this.activeRenders >= MAX_CONCURRENT) break;
+      this.renderQueue.delete(pv);
+      const spec = this.pageRenderSpec(pv);
+      if (pv.rendering?.key === spec.key || pv.rendered?.key === spec.key) {
+        if (pv.queued) { const q = pv.queued; pv.queued = null; (pv.rendering?.promise || Promise.resolve()).then(q.resolve, q.resolve); }
+        continue;
+      }
+      const q = pv.queued;
+      pv.queued = null;
+      const p = this.startRender(pv, spec);
+      if (q) p.then(q.resolve, q.resolve);
+    }
+    this.pumpBurst = this.renderQueue.size > 0;
+  }
+
+  startRender(pv, spec) {
+    pv.rendering?.cancel?.();
+    const render = pv.rendering = { ...spec };
+    this.activeRenders++;
     render.promise = this.drawPage(pv, render);
     return render.promise;
   }
 
+  renderPage(pv, { immediate = false } = {}) {
+    if (!pv || this.zoomMotion) return Promise.resolve();
+    const spec = this.pageRenderSpec(pv);
+    if (pv.rendering?.key === spec.key) return pv.rendering.promise;
+    if (pv.rendered?.key === spec.key) return Promise.resolve();
+    if (immediate) {
+      this.renderQueue.delete(pv);
+      const q = pv.queued;
+      pv.queued = null;
+      const p = this.startRender(pv, spec);
+      if (q) p.then(q.resolve, q.resolve);
+      return p;
+    }
+    this.renderQueue.add(pv);
+    if (!pv.queued) {
+      let resolve;
+      const promise = new Promise((r) => { resolve = r; });
+      pv.queued = { promise, resolve };
+    }
+    this.scheduleRenderPump();
+    return pv.queued.promise;
+  }
+
   async drawPage(pv, render) {
-    const { entry, inner } = pv;
-    const { scale: s, width, height } = render;
+    const { entry, inner, outer } = pv;
+    const { scale: s, width, height, wantLayers } = render;
     const isCurrent = () => this.scale === s && pv.rendering === render && this.views.get(pv.key) === pv;
-    const updateLayers = pv.rendered?.scale !== s;
+    this.sizeInner(pv);
     try {
       const canvas = h('canvas', { class: 'pc', width, height });
       const context = canvas.getContext('2d', { willReadFrequently: true });
@@ -708,28 +872,43 @@ class PdfApp {
         await task.promise;
         render.cancel = null;
         if (!isCurrent()) return;
-        // A device-pixel change only needs a new bitmap; keep the form and text layers in place.
-        if (updateLayers) {
-          const layers = await this.buildPageLayers(entry, page, vp, isCurrent);
-          if (!layers || !isCurrent()) return;
-          const { text, annots, spans } = layers;
-          pv.page = page;
-          inner.querySelector('.textLayer')?.remove();
-          inner.append(text);
-          this.references.decorate(pv, spans, this.renderLinksAndForms(pv, vp, annots), pdfjsLib.normalizeUnicode);
+        pv.page = page;
+        if (wantLayers) {
+          if (pv.textLayer && pv.rendered?.hasLayers) {
+            pv.textLayer.update({ viewport: vp });
+          } else {
+            const layers = await this.buildPageLayers(entry, page, vp, isCurrent);
+            if (!layers || !isCurrent()) return;
+            const { text, layer, annots, spans } = layers;
+            pv.textLayer = layer;
+            inner.querySelector('.textLayer')?.remove();
+            inner.append(text);
+            this.references.decorate(pv, spans, this.renderLinksAndForms(pv, page.getViewport({ scale: 1 }), annots), pdfjsLib.normalizeUnicode);
+          }
+        } else {
+          pv.textLayer = null;
+          pv.referenceHits = null;
+          inner.querySelectorAll('.textLayer, .link-layer, .form-layer, .pdf-reference-layer, .pdf-reference-ink').forEach((el) => el.remove());
         }
       }
       inner.querySelector('canvas.pc')?.remove();
       inner.prepend(canvas);
-      pv.rendered = { key: render.key, scale: s };
-      if (updateLayers) {
-        if (!pv.annotLayer) { pv.annotLayer = h('div', { class: 'annot-layer' }); inner.append(pv.annotLayer); }
-        this.tools.attachCapture(pv);
-        if (this.search.q) this.paintSearch(pv);
-      }
+      outer.classList.add('rendered');
+      this.renderedViews.add(pv);
+      const prevScale = pv.rendered?.scale;
+      pv.rendered = { key: render.key, scale: s, hasLayers: wantLayers };
+      const needAnnot = !pv.annotLayer;
+      if (needAnnot) { pv.annotLayer = h('div', { class: 'annot-layer' }); inner.append(pv.annotLayer); }
+      if (needAnnot || prevScale !== s) this.tools.attachCapture(pv);
+      if (this.search.q && wantLayers) this.paintSearch(pv);
+      else if (!this.search.q) inner.querySelectorAll('.hl-search').forEach((el) => el.remove());
     } catch (e) {
       if (e?.name !== 'RenderingCancelledException') console.warn('render failed', e);
-    } finally { if (pv.rendering === render) pv.rendering = null; }
+    } finally {
+      if (pv.rendering === render) pv.rendering = null;
+      this.activeRenders = Math.max(0, this.activeRenders - 1);
+      this.scheduleRenderPump();
+    }
   }
 
   async buildPageLayers(entry, page, vp, isCurrent) {
@@ -750,29 +929,33 @@ class PdfApp {
     const items = tc.items.filter((it) => typeof it.str === 'string');
     layer.textDivs.forEach((span, index) => this.textRuns.set(span, { item: items[index], index }));
     tl.append(h('div', { class: 'endOfContent', 'aria-hidden': 'true' }));
-    return { text: tl, annots, spans: layer.textDivs };
+    return { text: tl, layer, annots, spans: layer.textDivs };
   }
 
   renderLinksAndForms(pv, vp, annots) {
     const { entry, inner } = pv;
     inner.querySelector('.link-layer')?.remove(); inner.querySelector('.form-layer')?.remove();
     const links = h('div', { class: 'link-layer' }), forms = h('div', { class: 'form-layer' });
-    const s = this.scale;
     const native = [];
     for (const a of annots) {
       if (!a.rect) continue;
       const [x1, y1, x2, y2] = vp.convertToViewportRectangle(a.rect);
-      const box = { left: Math.min(x1, x2) + 'px', top: Math.min(y1, y2) + 'px', width: Math.abs(x2 - x1) + 'px', height: Math.abs(y2 - y1) + 'px' };
+      const x = Math.min(x1, x2), y = Math.min(y1, y2), w = Math.abs(x2 - x1), hh = Math.abs(y2 - y1);
+      const box = {
+        left: `calc(var(--scale-factor) * ${x}px)`,
+        top: `calc(var(--scale-factor) * ${y}px)`,
+        width: `calc(var(--scale-factor) * ${w}px)`,
+        height: `calc(var(--scale-factor) * ${hh}px)`,
+      };
       if (a.subtype === 'Link' && (a.url || a.dest)) {
         const l = h('a', { href: a.url || '#', target: a.url ? '_blank' : null, rel: a.url ? 'noopener noreferrer' : null,
           title: a.url || 'Go to destination', 'aria-label': a.url || 'Go to destination', style: box });
-        const item = { box: { x: Math.min(x1, x2) / s, y: Math.min(y1, y2) / s, w: Math.abs(x2 - x1) / s, h: Math.abs(y2 - y1) / s },
-          url: a.url, dest: a.dest, element: l };
+        const item = { box: { x, y, w, h: hh }, url: a.url, dest: a.dest, element: l };
         native.push(item);
         l.onclick = (e) => { e.preventDefault(); a.url ? open(a.url, '_blank', 'noopener') : this.references.followNative(pv, item, l); };
         links.append(l);
       } else if (a.subtype === 'Widget' && entry.src === 0 && a.fieldName) {
-        const el = this.formField(a, s); if (!el) continue;
+        const el = this.formField(a); if (!el) continue;
         Object.assign(el.style, box);
         forms.append(el);
       }
@@ -781,9 +964,9 @@ class PdfApp {
     return native;
   }
 
-  formField(a, s) {
+  formField(a) {
     const name = a.fieldName, F = this.state.forms;
-    const fs = (a.defaultAppearanceData?.fontSize || 0) * s || null;
+    const fs = a.defaultAppearanceData?.fontSize || null;
     const setVal = (v) => { F[name] = v; this.syncDirty(); };
     let el;
     if (a.fieldType === 'Tx') {
@@ -791,7 +974,7 @@ class PdfApp {
       el = a.multiLine ? h('textarea', { class: 'ff' }) : h('input', { class: 'ff', type: a.password ? 'password' : 'text' });
       el.value = Array.isArray(v) ? v.join('') : v;
       if (a.maxLen) el.maxLength = a.maxLen;
-      el.style.fontSize = (fs || Math.min(Math.abs(a.rect[3] - a.rect[1]) * 0.68, 12) * s) + 'px';
+      el.style.fontSize = `calc(var(--scale-factor) * ${fs || Math.min(Math.abs(a.rect[3] - a.rect[1]) * 0.68, 12)}px)`;
       if (a.textAlignment === 1) el.style.textAlign = 'center'; else if (a.textAlignment === 2) el.style.textAlign = 'right';
       el.oninput = () => setVal(el.value);
     } else if (a.fieldType === 'Btn' && (a.checkBox || a.radioButton)) {
@@ -809,7 +992,7 @@ class PdfApp {
       for (const o of a.options || []) el.append(h('option', { value: o.exportValue ?? o.displayValue }, o.displayValue ?? o.exportValue));
       const cur = F[name] ?? (Array.isArray(a.fieldValue) ? a.fieldValue[0] : a.fieldValue);
       if (cur != null) el.value = cur;
-      el.style.fontSize = (fs || 11 * s) + 'px';
+      el.style.fontSize = `calc(var(--scale-factor) * ${fs || 11}px)`;
       el.onchange = () => setVal(el.value);
     } else return null;
     if (a.readOnly) el.disabled = true;
@@ -863,6 +1046,7 @@ class PdfApp {
         this.syncThumb();
         this.ctx.saveProgress((best + 1) / this.state.pages.length, { page: best });
       }
+      this.pruneOffscreenViews();
     });
   }
   goTo(i, smooth = true, yOffset = 0) {
@@ -2028,7 +2212,8 @@ class PdfApp {
       }
     }
     this.sidebarRefresh('search');
-    for (const pv of this.views.values()) if (pv.rendered) this.paintSearch(pv);
+    if (this.scale < 0.3) this.rerenderVisible();
+    for (const pv of this.views.values()) if (pv.rendered?.hasLayers) this.paintSearch(pv);
     if (this.search.results.length) this.gotoResult(0);
   }
   gotoResult(i) {
@@ -2038,7 +2223,7 @@ class PdfApp {
     this.goTo(r.page, false);
     const pv = this.views.get(r.key);
     const go = () => { this.paintSearch(pv); const el = $('.hl-search.cur', pv.inner); el?.scrollIntoView({ block: 'center' }); };
-    pv.rendered?.scale === this.scale ? go() : this.renderPage(pv).then(go);
+    pv.rendered?.scale === this.scale && pv.rendered?.hasLayers ? go() : this.renderPage(pv, { immediate: true }).then(go);
     $$('.search-res', this.ui.sidebar).forEach((e, j) => e.style.background = j === this.search.cur ? 'var(--acc-soft)' : '');
     const c = $('#pdf-search-count'); if (c) c.textContent = `${this.search.cur + 1} / ${R.length}`;
   }
@@ -2169,7 +2354,7 @@ class PdfApp {
           const pv = this.views.get(p.key); const b = bbox(a);
           this.scrollEl.scrollTop = pv.outer.offsetTop + b.y * this.scale - 120;
           const sel = () => { this.tools.select(p.key, a.id); if (a.type === 'note') this.tools.openNote(pv, a); };
-          pv.annotLayer ? sel() : this.renderPage(pv).then(sel);
+          pv.annotLayer ? sel() : this.renderPage(pv, { immediate: true }).then(sel);
         };
         this.sbBody.append(item);
       }
@@ -2226,7 +2411,8 @@ class PdfApp {
     this.references?.destroy();
     this.resolution?.removeEventListener('change', this.onPixelRatioChange);
     this.tools.destroy(); this.io?.disconnect(); this.thumbIO?.disconnect(); this.ro?.disconnect();
-    for (const pv of this.views.values()) pv.rendering?.cancel?.();
+    this.cancelRenders();
+    this.renderedViews.clear();
     this.views.clear();
     for (const d of this.state.docs) d.pdf.destroy();
   }
