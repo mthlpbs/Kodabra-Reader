@@ -1,11 +1,25 @@
 // eBook parsers → common model
 // Book = { title, author, lang, cover, chapters:[{title, node:HTMLElement, text}], toc:[{title, ch, anchor, level}], urls:[] }
 import { esc } from '../util.js';
+import { readerStyleValue } from './book-style.js';
+export { readerStyleValue };
 
 const KEEP_CSS = new Set(['text-align', 'font-style', 'font-weight', 'font-variant', 'text-indent', 'text-transform', 'vertical-align',
   'margin-left', 'margin-right', 'margin-top', 'margin-bottom', 'padding-left', 'padding-right', 'float', 'clear', 'width', 'max-width',
   'list-style-type', 'border-top', 'border-bottom', 'font-size']);
+const SVG_KEEP_CSS = new Set(['fill', 'fill-opacity', 'fill-rule', 'stroke', 'stroke-width', 'stroke-opacity',
+  'stroke-linecap', 'stroke-linejoin', 'stroke-dasharray', 'stroke-dashoffset', 'stroke-miterlimit',
+  'opacity', 'color', 'stop-color', 'stop-opacity', 'font-family', 'font-size', 'font-weight', 'font-style',
+  'text-anchor', 'dominant-baseline', 'display', 'visibility', 'transform', 'transform-origin',
+  'vector-effect', 'paint-order', 'mix-blend-mode']);
 const DROP_TAGS = 'script,style,link,meta,iframe,object,embed,form,input,button,textarea,select,base,noscript,title,head';
+
+function safeSvgStyleValue(value) {
+  if (!value) return '';
+  if (/expression\s*\(/i.test(value)) return '';
+  if (/url\s*\(\s*["']?\s*(?:https?:|javascript:)/i.test(value)) return '';
+  return value;
+}
 
 function cleanNode(root) {
   root.querySelectorAll(DROP_TAGS).forEach((e) => e.remove());
@@ -16,8 +30,14 @@ function cleanNode(root) {
       else if ((n === 'href' || n === 'src' || n === 'xlink:href') && /^\s*javascript:/i.test(a.value)) el.removeAttribute(a.name);
     }
     if (el.hasAttribute('style')) {
+      const inSvg = !!el.closest('svg');
       const keep = [];
-      for (const p of [...el.style]) if (KEEP_CSS.has(p) && !(p === 'font-size' && /px|pt/.test(el.style.getPropertyValue(p)))) keep.push(`${p}:${el.style.getPropertyValue(p)}`);
+      for (const p of [...el.style]) {
+        if (!KEEP_CSS.has(p) && !(inSvg && SVG_KEEP_CSS.has(p))) continue;
+        const raw = el.style.getPropertyValue(p);
+        const value = inSvg ? safeSvgStyleValue(raw) : readerStyleValue(p, raw);
+        if (value) keep.push(`${p}:${value}`);
+      }
       keep.length ? el.setAttribute('style', keep.join(';')) : el.removeAttribute('style');
     }
   }
@@ -30,15 +50,25 @@ function scopeCss(cssText, scope) {
     for (const r of rules) {
       if (r instanceof CSSStyleRule) {
         const decl = [];
+        const declNoSize = [];
         for (const p of [...r.style]) {
           if (!KEEP_CSS.has(p)) continue;
-          const v = r.style.getPropertyValue(p);
-          if (p === 'font-size' && /px|pt/.test(v)) continue;
-          decl.push(`${p}:${v}`);
+          const value = readerStyleValue(p, r.style.getPropertyValue(p));
+          if (!value) continue;
+          const item = `${p}:${value}`;
+          decl.push(item);
+          if (p !== 'font-size') declNoSize.push(item);
         }
         if (!decl.length) continue;
-        const sel = r.selectorText.split(',').map((s) => s.trim().replace(/^(html|body)\b\s*/i, '')).map((s) => `${scope} ${s}`.trim()).join(',');
-        out += `${sel}{${decl.join(';')}}\n`;
+        const rootSels = [];
+        const childSels = [];
+        for (const raw of r.selectorText.split(',')) {
+          const rest = raw.trim().replace(/^(?:html|body)\b\s*/i, '');
+          if (!rest) rootSels.push(scope);
+          else childSels.push(`${scope} ${rest}`);
+        }
+        if (rootSels.length && declNoSize.length) out += `${rootSels.join(',')}{${declNoSize.join(';')}}\n`;
+        if (childSels.length) out += `${childSels.join(',')}{${decl.join(';')}}\n`;
       } else if (r.cssRules && /media/i.test(r.constructor.name) && /screen|all/.test(r.conditionText || 'all')) walk(r.cssRules);
     }
   };
@@ -75,7 +105,22 @@ export async function parseEpub(buf) {
     const m = { id: it.getAttribute('id'), href: resolve(base, it.getAttribute('href')), type: it.getAttribute('media-type') || '', props: it.getAttribute('properties') || '' };
     manifest.set(m.id, m); byHref.set(m.href, m);
   }
-  const spine = [...q('itemref')].map((r) => manifest.get(r.getAttribute('idref'))).filter(Boolean)
+  const metas = [...q('meta')];
+  const pkgLayout = metas.find((m) => m.getAttribute('property') === 'rendition:layout')?.textContent?.trim()?.toLowerCase();
+  const legacyFixed = metas.find((m) => m.getAttribute('name') === 'fixed-layout')?.getAttribute('content')?.trim()?.toLowerCase() === 'true';
+  const defaultFixedLayout = pkgLayout === 'pre-paginated' || legacyFixed;
+
+  const spine = [...q('itemref')].map((r) => {
+    const item = manifest.get(r.getAttribute('idref'));
+    if (!item) return null;
+    const refProps = (r.getAttribute('properties') || '').toLowerCase();
+    const isFixed = refProps.includes('rendition:layout-pre-paginated')
+      ? true
+      : refProps.includes('rendition:layout-reflowable')
+        ? false
+        : defaultFixedLayout;
+    return { ...item, fixedLayout: isFixed };
+  }).filter(Boolean)
     .filter((m) => /html|xml/.test(m.type) && !/ncx/.test(m.type));
   const spineIdx = new Map(spine.map((m, i) => [m.href, i]));
 
@@ -102,6 +147,14 @@ export async function parseEpub(buf) {
     let src; try { src = await text(item.href); } catch { continue; }
     let doc = xml(src, 'application/xhtml+xml');
     if (doc.querySelector('parsererror')) doc = xml(src, 'text/html');
+    let viewport = null;
+    const vpContent = doc.querySelector('meta[name="viewport"]')?.getAttribute('content') || '';
+    if (vpContent) {
+      const wM = /width\s*=\s*(\d+(?:\.\d+)?)/i.exec(vpContent);
+      const hM = /height\s*=\s*(\d+(?:\.\d+)?)/i.exec(vpContent);
+      if (wM && hM) viewport = { width: parseFloat(wM[1]), height: parseFloat(hM[1]) };
+    }
+    const chFixed = Boolean(item.fixedLayout || (defaultFixedLayout && viewport));
     // publisher CSS (scoped)
     let chCss = '';
     for (const l of doc.querySelectorAll('link[rel~=stylesheet][href]')) {
@@ -131,7 +184,7 @@ export async function parseEpub(buf) {
     for (const c of [...body.childNodes]) node.append(document.importNode(c, true));
     cleanNode(node);
     const t = doc.querySelector('h1,h2,h3,title')?.textContent?.trim();
-    chapters.push({ title: t || `Section ${i + 1}`, node, css: chCss, text: node.textContent, href: item.href });
+    chapters.push({ title: t || `Section ${i + 1}`, node, css: chCss, text: node.textContent, href: item.href, fixedLayout: chFixed, viewport });
   }
   if (!chapters.length) throw new Error('This EPUB has no readable chapters.');
 
@@ -179,7 +232,8 @@ export async function parseEpub(buf) {
   }
   for (const t of toc) if (t.anchor == null && chapters[t.ch] && /^Section \d+$/.test(chapters[t.ch].title)) chapters[t.ch].title = t.title;
   if (!toc.length) chapters.forEach((c, i) => toc.push({ title: c.title, ch: i, anchor: null, level: 0 }));
-  return { title, author, lang, cover, chapters, toc, urls, hasPublisherCss: chapters.some((c) => c.css) };
+  const fixedLayout = defaultFixedLayout || chapters.every((c) => c.fixedLayout);
+  return { title, author, lang, cover, chapters, toc, urls, hasPublisherCss: chapters.some((c) => c.css), fixedLayout };
 }
 
 /* ======================= MOBI / PRC / AZW (MOBI6) ======================= */

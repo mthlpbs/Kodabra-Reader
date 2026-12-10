@@ -1,14 +1,16 @@
-// Covers a PDF with kodabra while leaving the tab address as the PDF.
+// Covers a PDF or local TXT document with kodabra while leaving the tab address as the file/document URL.
 // Chrome's Chat button is shown for that address and hidden on extension pages.
 (() => {
   if (window.top !== window) return;
   const href = location.href.split('#')[0];
   if (/^(chrome|chrome-extension|devtools|about|edge):/i.test(location.protocol)) return;
-  const pdf = document.contentType === 'application/pdf' || /\.pdf($|[?#])/i.test(location.pathname + location.search);
-  if (!pdf) return;
+  const isPdf = document.contentType === 'application/pdf' || /\.pdf($|[?#])/i.test(location.pathname + location.search);
+  const isTxt = !isPdf && location.protocol === 'file:' && /\.txt($|[?#])/i.test(location.pathname);
+  if (!isPdf && !isTxt) return;
 
+  const formatExt = isPdf ? 'pdf' : 'txt';
   const readerUrl = chrome.runtime.getURL('viewer/viewer.html') + '?file=' + encodeURIComponent(href);
-  const pdfIcon = chrome.runtime.getURL('icons/formats/pdf.png');
+  const docIcon = chrome.runtime.getURL(`icons/formats/${formatExt}.png`);
   // The tab icon comes from this page, not from the reader frame.
   const showFormatIcon = () => {
     const parent = document.head || document.documentElement;
@@ -21,7 +23,7 @@
       link.type = 'image/png';
       parent.append(link);
     }
-    link.href = pdfIcon;
+    link.href = docIcon;
   };
   let frame = null;
   const show = () => {
@@ -44,7 +46,7 @@
       showFormatIcon();
       setTimeout(showFormatIcon, 400);
       const cover = document.createElement('style');
-      cover.textContent = 'html{background:#1c1c1e!important}embed,object{visibility:hidden!important}';
+      cover.textContent = 'html{background:#1c1c1e!important}embed,object,pre{visibility:hidden!important}';
       document.documentElement.append(cover);
     });
     frame.addEventListener('error', fallback);

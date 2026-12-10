@@ -17,12 +17,35 @@ export function formatIconUrl(format) {
   return FORMAT_ICONS.has(key) ? chrome.runtime.getURL(`icons/formats/${key}.png`) : '';
 }
 
-/** Opens the toolbar settings popup. Does not create a window or change the reader tab. */
-export async function openSettingsPopup() {
+export async function openSettingsPanel() {
+  const existing = $('#reader-settings');
+  if (existing) return;
+  const opener = $('#topbar button[title="More"]:not([hidden])');
+  const panel = h('dialog', { id: 'reader-settings', 'aria-labelledby': 'reader-settings-title' });
+  const content = h('div', { class: 'reader-settings-content' });
+  const close = ib('x', 'Close settings', () => panel.close(), { autofocus: true, 'aria-label': 'Close settings' });
+  panel.append(h('header', {}, h('h2', { id: 'reader-settings-title' }, 'Settings'), close), content);
+  panel.addEventListener('keydown', (event) => { if (event.key !== 'Escape') event.stopPropagation(); });
+  panel.addEventListener('click', (event) => { if (event.target === panel) panel.close(); });
+  panel.addEventListener('close', () => { panel.remove(); opener?.focus(); }, { once: true });
+  document.body.append(panel);
+  panel.showModal();
   try {
-    await chrome.action.openPopup();
+    const [response, { initSettings }] = await Promise.all([
+      fetch(chrome.runtime.getURL('popup/popup.html')),
+      import('../popup/popup.js'),
+    ]);
+    if (!response.ok) throw new Error('Settings could not load');
+    const markup = new DOMParser().parseFromString(await response.text(), 'text/html');
+    if (!panel.isConnected) return;
+    const root = content.attachShadow({ mode: 'open' });
+    const sheet = markup.querySelector('style').textContent.replace(':root', '.settings-panel')
+      .replace(/\bbody(?=\{)/g, '.settings-panel') + '\n.settings-panel{width:100%;min-height:100%;}';
+    const wrapper = h('div', { class: 'settings-panel' }, markup.querySelector('main'));
+    root.append(h('style', {}, sheet), wrapper);
+    await initSettings(root, wrapper);
   } catch {
-    toast('Open Settings from the kodabra icon in the toolbar.', '', 3600);
+    content.textContent = 'Settings could not load. Close and reopen the panel to try again.';
   }
 }
 export const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -42,6 +65,72 @@ export function h(tag, attrs = {}, ...kids) {
   return el;
 }
 export const ib = (name, title, onclick, extra = {}) => h('button', { class: 'ib', title, onclick, html: icon(name), ...extra });
+
+/** Anchor a fixed `.tool-pop` popover under (or above) a trigger element, matching `#propbar.pop`. */
+export function placeAnchoredPop(pop, anchorEl) {
+  if (!pop || !anchorEl) return;
+  const r = anchorEl.getBoundingClientRect();
+  if (!r || (!r.width && !r.height)) return;
+  const W = pop.offsetWidth;
+  const H = pop.offsetHeight;
+  const M = 10;
+  const x = clamp(r.left + r.width / 2 - W / 2, M, Math.max(M, innerWidth - W - M));
+  let y = r.bottom + 10;
+  let up = false;
+  if (y + H > innerHeight - M && r.top - 10 - H > M) {
+    y = r.top - 10 - H;
+    up = true;
+  }
+  pop.style.left = Math.round(x) + 'px';
+  pop.style.top = Math.round(Math.max(M, y)) + 'px';
+  pop.style.setProperty('--ax', clamp(r.left + r.width / 2 - x, 18, W - 18) + 'px');
+  pop.classList.toggle('up', up);
+}
+
+/** Sidebar find control: search field, clear, and previous / next. */
+export function findBar({ id, value = '', onSubmit, onClear, onPrev, onNext }) {
+  const input = h('input', {
+    class: 'find-input', id, type: 'text', placeholder: '', value,
+    'aria-label': 'Search', autocomplete: 'off', spellcheck: 'false',
+  });
+  const clearBtn = h('button', {
+    class: 'find-clear', type: 'button', title: 'Clear', 'aria-label': 'Clear search',
+    hidden: !value, html: icon('x'),
+    onclick: () => {
+      input.value = '';
+      clearBtn.hidden = true;
+      onClear?.();
+      queueMicrotask(() => document.getElementById(id)?.focus());
+    },
+  });
+  input.addEventListener('input', () => { clearBtn.hidden = !input.value; });
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.isComposing) return;
+    if (e.key === 'Escape' && input.value) { e.preventDefault(); clearBtn.click(); return; }
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    onSubmit?.(input.value, e.shiftKey);
+  });
+  const step = (name, title, run) => h('button', { class: 'find-step', type: 'button', title, 'aria-label': title, html: icon(name), onclick: run });
+  return h('div', { class: 'find-bar' },
+    h('div', { class: 'find-field' }, h('span', { class: 'find-glass', 'aria-hidden': 'true', html: icon('search') }), input, clearBtn),
+    step('up', 'Previous match', onPrev),
+    step('down', 'Next match', onNext));
+}
+
+/** Previous stays off on the first match. Next stays off on the last. No wrap. */
+export function paintFindSteps(root, cur, count) {
+  const steps = $$('.find-step', root);
+  if (steps.length < 2) return;
+  steps[0].disabled = cur <= 0;
+  steps[1].disabled = count < 1 || cur >= count - 1;
+}
+
+/** Bring the active sidebar hit into view in the results list. */
+export function revealFindResult(scroller, index) {
+  $$('.search-res', scroller)[index]?.scrollIntoView({ block: 'nearest' });
+}
 
 export function toast(msg, type = '', ms = 2600) {
   const t = h('div', { class: 'toast ' + type }, msg);
@@ -86,15 +175,15 @@ export function prompt(title, value = '', { multiline = false, placeholder = '' 
 export const APP_THEMES = [
   { id: 'light', label: 'Light', swatch: '#ffffff' },
   { id: 'sepia', label: 'Sepia', swatch: '#ece2cd' },
-  { id: 'parchment', label: 'Parchment', swatch: '#feebd5' },
-  { id: 'dark', label: 'Dark', swatch: '#3c3c44' },
+  { id: 'parchment', label: 'Parchment', swatch: '#f6efe0' },
+  { id: 'dark', label: 'Dark', swatch: '#383838' },
   { id: 'black', label: 'Black', swatch: '#111113' },
 ];
 export const PAGE_THEMES = [
   { id: 'adaptive', label: 'Adaptive', swatch: 'linear-gradient(90deg,#ffffff 50%,#16161a 50%)' },
   { id: 'light', label: 'Light', swatch: '#ffffff' },
   { id: 'sepia', label: 'Sepia', swatch: '#d7b98a' },
-  { id: 'parchment', label: 'Parchment', swatch: '#feebd5' },
+  { id: 'parchment', label: 'Parchment', swatch: '#f6efe0' },
   { id: 'dark', label: 'Dark', swatch: '#3c3c44' },
   { id: 'black', label: 'Black', swatch: '#111113' },
 ];
@@ -217,11 +306,18 @@ export function showMenu(x, y, items) {
         row.append(b);
       }
       wrap.append(row);
+      if (it.toggle) {
+        const cb = h('input', { type: 'checkbox' });
+        cb.checked = !!it.toggle.checked;
+        cb.onchange = () => it.toggle.onChange?.(cb.checked);
+        wrap.append(h('label', { class: 'menu-seg-check' }, cb, h('span', {}, it.toggle.label)));
+      }
       if (it.note) wrap.append(h('div', { class: 'menu-note' }, it.note));
       m.append(wrap); continue;
     }
     const label = it.sub ? `<span class="mi">${esc(it.label)}<small>${esc(it.sub)}</small></span>` : `<span>${esc(it.label)}</span>`;
     const button = h('button', { class: 'menu-item' + (it.danger ? ' danger' : ''), title: it.title || '', html: `${icon(it.icon || 'more')}${label}${it.on ? `<span class="tick">${icon('check')}</span>` : ''}${it.kbd ? `<kbd>${it.kbd}</kbd>` : ''}` });
+    button.disabled = !!it.disabled;
     button.onclick = () => {
       if (!it.stay) { run(it.run); return; }
       it.on = !it.on;
@@ -249,10 +345,35 @@ export function showMenu(x, y, items) {
   m.style.transformOrigin = `${oy} ${ox}`;
   m.style.animation = 'none'; void m.offsetWidth; m.style.animation = '';
 }
+function forwardWheelToUnderneath(e) {
+  if (e.ctrlKey || e.metaKey) return;
+  const under = document.elementFromPoint(e.clientX, e.clientY);
+  if (!under) return;
+  const scroller = under.closest?.('.pdf-scroll, .book-viewport.scroll, .book-viewport.paged.fixed-layout, .md-read-pane, .md-textarea');
+  if (scroller) {
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? (scroller.clientHeight || 600) : 1;
+    scroller.scrollBy({ left: e.deltaX * unit, top: e.deltaY * unit });
+    return;
+  }
+  if (under.closest?.('.book-wrap')) {
+    under.dispatchEvent(new WheelEvent('wheel', {
+      deltaX: e.deltaX, deltaY: e.deltaY, deltaZ: e.deltaZ, deltaMode: e.deltaMode,
+      clientX: e.clientX, clientY: e.clientY, shiftKey: e.shiftKey,
+      bubbles: true, cancelable: true,
+    }));
+  }
+}
+
 export function hideMenu() {
-  closeMenuFlyout();
   const m = $('#ctx-menu');
+  const sub = $('#ctx-submenu');
+  const active = document.activeElement;
+  const fromMenu = Boolean(active && ((m && m.contains(active)) || (sub && sub.contains(active))));
+  closeMenuFlyout();
   if (m) m.hidden = true;
+  if (fromMenu || active === document.body) {
+    document.querySelector('.pdf-scroll, .book-viewport, .md-read-pane')?.focus?.({ preventScroll: true });
+  }
 }
 for (const m of document.querySelectorAll('#ctx-menu, #ctx-submenu')) {
   // Preserve the page selection while still allowing edits in menu fields.
@@ -267,7 +388,23 @@ addEventListener('keydown', (e) => { if (e.key === 'Escape') hideMenu(); });
 addEventListener('blur', hideMenu);
 addEventListener('resize', hideMenu);
 addEventListener('scroll', (e) => { if (menuFloat(e) || document.getElementById('ctx-menu')?.dataset.hold) return; hideMenu(); }, true);
-addEventListener('wheel', (e) => { if (!menuFloat(e)) hideMenu(); }, { capture: true, passive: true });
+addEventListener('wheel', (e) => {
+  const m = document.getElementById('ctx-menu');
+  const floatEl = menuFloat(e);
+  if (!floatEl) {
+    if (m && !m.hidden) hideMenu();
+    return;
+  }
+  if (!m || m.hidden) return;
+  const canScroll = floatEl.scrollHeight > floatEl.clientHeight + 1 && (
+    (e.deltaY < 0 && floatEl.scrollTop > 0) ||
+    (e.deltaY > 0 && floatEl.scrollTop + floatEl.clientHeight < floatEl.scrollHeight - 1)
+  );
+  if (canScroll) return;
+  const overCtx = floatEl.matches('#ctx-menu, #ctx-submenu');
+  hideMenu();
+  if (overCtx) forwardWheelToUnderneath(e);
+}, { capture: true, passive: true });
 
 export const HL_COLORS = [
   { name: 'Yellow', value: '#ffd400' }, { name: 'Green', value: '#5fd068' }, { name: 'Blue', value: '#4dabf7' },
@@ -291,11 +428,17 @@ export function selectionMenu(text, rect, extra = []) {
 /* ---------- settings: see shared/settings.js (local, mirrored to sync) ---------- */
 
 /* ---------- IndexedDB library (stores recently opened files) ---------- */
-const DB = 'inkwell', STORE = 'files', META = 'meta';
+const DB = 'inkwell', STORE = 'files', META = 'meta', HANDLES = 'handles';
+const MAX_STORED_FILE_BYTES = 1536 * 1024 * 1024;
 function idb() {
   return new Promise((res, rej) => {
-    const r = indexedDB.open(DB, 1);
-    r.onupgradeneeded = () => { r.result.createObjectStore(STORE); r.result.createObjectStore(META, { keyPath: 'id' }); };
+    const r = indexedDB.open(DB, 2);
+    r.onupgradeneeded = () => {
+      const db = r.result;
+      if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE);
+      if (!db.objectStoreNames.contains(META)) db.createObjectStore(META, { keyPath: 'id' });
+      if (!db.objectStoreNames.contains(HANDLES)) db.createObjectStore(HANDLES);
+    };
     r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
   });
 }
@@ -304,18 +447,60 @@ export const Library = {
   async list() { const all = await tx(META, 'readonly', (s) => s.getAll()); return (all || []).sort((a, b) => b.opened - a.opened); },
   async get(id) { return tx(STORE, 'readonly', (s) => s.get(id)); },
   async meta(id) { return tx(META, 'readonly', (s) => s.get(id)); },
-  async put(meta, blob) {
+  async getHandle(id) { return tx(HANDLES, 'readonly', (s) => s.get(id)).catch(() => null); },
+  async putHandle(id, handle) { if (handle) await tx(HANDLES, 'readwrite', (s) => s.put(handle, id)).catch(() => {}); },
+  /** Every remembered folder handle (per-document `dir:` and shared `root:` grants). */
+  async dirHandles() {
+    try {
+      const db = await idb();
+      return await new Promise((res) => {
+        const out = [];
+        const t = db.transaction(HANDLES, 'readonly');
+        const req = t.objectStore(HANDLES).openCursor();
+        req.onsuccess = () => {
+          const c = req.result;
+          if (!c) return;
+          if (typeof c.key === 'string' && /^(?:dir|root):/.test(c.key) && c.value?.kind === 'directory') out.push(c.value);
+          c.continue();
+        };
+        t.oncomplete = () => res(out);
+        t.onerror = () => res(out);
+      });
+    } catch { return []; }
+  },
+  /** Remember a granted folder so any document opened inside it later finds its images automatically. */
+  async addRootHandle(handle) {
+    if (!handle || handle.kind !== 'directory') return;
+    for (const known of await this.dirHandles()) {
+      try { if (await known.isSameEntry(handle)) return; } catch { /* ignore */ }
+    }
+    await tx(HANDLES, 'readwrite', (s) => s.put(handle, 'root:' + uid())).catch(() => {});
+  },
+  async put(meta, blob, handle = null) {
     const old = await this.meta(meta.id);
-    meta = { ...(old || {}), ...meta, opened: Date.now() };
+    const source = meta.source || old?.source || '';
+    meta = { ...(old || {}), ...meta, source, opened: Date.now() };
     await tx(META, 'readwrite', (s) => s.put(meta));
-    if (blob && blob.size < 300 * 1024 * 1024) await tx(STORE, 'readwrite', (s) => s.put(blob, meta.id));
+    if (blob && blob.size < MAX_STORED_FILE_BYTES) {
+      try { await tx(STORE, 'readwrite', (s) => s.put(blob, meta.id)); } catch { /* quota fallback relies on source/handle */ }
+    }
+    if (handle) await this.putHandle(meta.id, handle);
     const list = await this.list();
     for (const m of list.slice(30)) await this.remove(m.id);
     return meta;
   },
   async update(id, patch) { const m = await this.meta(id); if (m) await tx(META, 'readwrite', (s) => s.put({ ...m, ...patch })); },
-  async remove(id) { await tx(META, 'readwrite', (s) => s.delete(id)); await tx(STORE, 'readwrite', (s) => s.delete(id)); },
-  async clear() { await tx(META, 'readwrite', (s) => s.clear()); await tx(STORE, 'readwrite', (s) => s.clear()); },
+  async remove(id) {
+    await tx(META, 'readwrite', (s) => s.delete(id));
+    await tx(STORE, 'readwrite', (s) => s.delete(id));
+    await tx(HANDLES, 'readwrite', (s) => s.delete(id)).catch(() => {});
+    await tx(HANDLES, 'readwrite', (s) => s.delete('dir:' + id)).catch(() => {});
+  },
+  async clear() {
+    await tx(META, 'readwrite', (s) => s.clear());
+    await tx(STORE, 'readwrite', (s) => s.clear());
+    await tx(HANDLES, 'readwrite', (s) => s.clear()).catch(() => {});
+  },
 };
 
 export async function fileId(name, size, buf) {
@@ -464,7 +649,7 @@ export const TTS = {
   },
   voices() { return speechSynthesis.getVoices(); },
   speakText(text) { this.play([{ text }]); },
-  play(items, { onItem, onEnd, label } = {}) {
+  play(items, { onItem, onEnd, label, startPaused = false, showOptions = false } = {}) {
     this.stop(true);
     const list = [];
     for (const it of items) {
@@ -475,8 +660,10 @@ export const TTS = {
     this.queue = list;
     this.idx = 0; this.onItem = onItem; this.onEnd = onEnd; this.playing = true;
     this.label = label || (this.queue.length === 1 ? this.queue[0].text : 'Reading aloud');
-    this.showBar(this.label);
-    this.next();
+    this.paused = startPaused;
+    this.showBar(this.label, showOptions);
+    this.updateBar();
+    if (!this.paused) this.next();
   },
   next() {
     if (!this.playing) return;
@@ -668,13 +855,16 @@ export const TTS = {
     this.paused = false;
     if (this.eleven()) {
       if (this.actx?.state === 'suspended') this.actx.resume();
-      else this.next();
-    } else if (speechSynthesis.paused) speechSynthesis.resume();
-    else this.next();
+      if (!this.src) this.next();
+    } else {
+      const queued = speechSynthesis.speaking || speechSynthesis.pending;
+      if (speechSynthesis.paused) speechSynthesis.resume();
+      if (!queued) this.next();
+    }
     this.updateBar();
   },
   skip(d) {
-    this.paused = false;
+    this.paused = !!(this.voiceOptions && this.paused);
     this.turn++;
     clearTimeout(this.gap);
     this.ahead?.clear();
@@ -682,9 +872,16 @@ export const TTS = {
     this.src = null;
     speechSynthesis.cancel();
     this.idx = clamp(this.idx + d, 0, this.queue.length);
-    setTimeout(() => this.next(), 40);
+    const turn = this.turn;
+    if (!this.paused) setTimeout(() => { if (this.turn === turn && !this.paused) this.next(); }, 40);
   },
   stop(silent) {
+    this.voiceAnchorObserver?.disconnect();
+    this.voiceAnchorObserver = null;
+    this.voicePanelEvents?.abort();
+    this.voicePanelEvents = null;
+    this.voiceOptions?.remove();
+    this.voiceOptions = null;
     this.playing = false; this.paused = false;
     this.turn++;
     clearTimeout(this.gap);
@@ -703,8 +900,12 @@ export const TTS = {
     const lbl = this.bar?.querySelector('.lbl');
     if (lbl) lbl.textContent = text || (this.label || '').slice(0, 80);
   },
-  showBar(label) {
+  showBar(label, showOptions) {
     this.bar?.remove();
+    // Drop the previous bar's listeners and observer before building a new one, so they never pile up.
+    this.voiceAnchorObserver?.disconnect(); this.voiceAnchorObserver = null;
+    this.voicePanelEvents?.abort(); this.voicePanelEvents = null;
+    this.voiceOptions?.remove(); this.voiceOptions = null;
     const host = $('#view:not([hidden])') || document.body;
     this.bar = h('div', { class: 'tts-bar' },
       h('span', { class: 'lbl' }, label.slice(0, 80)),
@@ -712,9 +913,50 @@ export const TTS = {
       h('button', { class: 'ib on', title: 'Pause / resume', id: 'tts-pp', html: icon('pause'), onclick: () => (this.paused ? this.resume() : this.pause()) }),
       ib('right', 'Next', () => this.skip(1)),
       ib('x', 'Stop', () => this.stop()));
+    if (showOptions) {
+      this.voicePanelEvents = new AbortController();
+      const options = h('div', { class: 'tts-options', popover: 'auto', id: 'tts-options', 'aria-label': 'Read aloud options' });
+      const body = h('div', { class: 'tts-options-body' });
+      options.append(body);
+      this.voiceOptions = options;
+      const trigger = ib('more-vertical', 'Read aloud options', null, {
+        type: 'button', 'aria-label': 'Read aloud options', popovertarget: options.id,
+        onclick: () => {
+          this.mountPanel(body);
+          if (!options.matches(':popover-open')) this.refreshPanel?.();
+        },
+      });
+      // Float above the ⋯ button with a pointer, the same way the highlight / pen tool options do.
+      const place = () => {
+        if (!options.matches(':popover-open')) return;
+        const r = trigger.getBoundingClientRect(), margin = 8, gap = 12;
+        const bottom = r.top - gap;
+        const w = options.offsetWidth;
+        const x = clamp((r.left + r.right - w) / 2, margin, Math.max(margin, innerWidth - w - margin));
+        options.style.left = x + 'px';
+        options.style.bottom = (innerHeight - bottom) + 'px';
+        options.style.setProperty('--tts-max', Math.max(0, bottom - margin) + 'px');
+        options.style.setProperty('--ax', clamp((r.left + r.right) / 2 - x, 18, w - 18) + 'px');
+        options.classList.add('placed');
+      };
+      options.addEventListener('toggle', (e) => {
+        if (e.newState === 'open') place();
+        else options.classList.remove('placed');
+      }, { signal: this.voicePanelEvents.signal });
+      addEventListener('resize', place, { signal: this.voicePanelEvents.signal });
+      // Only re-place while the menu is open; observing all the time re-measured the page on every bar update.
+      this.voiceAnchorObserver = new ResizeObserver(() => { if (options.matches(':popover-open')) place(); });
+      this.voiceAnchorObserver.observe(this.bar);
+      this.bar.lastElementChild.before(trigger, options);
+    }
     host.append(this.bar);
   },
-  updateBar() { const b = $('#tts-pp'); if (b) b.innerHTML = icon(this.paused ? 'play' : 'pause'); },
+  updateBar() {
+    const b = $('#tts-pp');
+    if (!b) return;
+    b.innerHTML = icon(this.paused ? 'play' : 'pause');
+    b.title = this.paused ? 'Play' : 'Pause';
+  },
   mountPanel(inner) {
     if (inner.dataset.ready) return;
     inner.dataset.ready = '1';
@@ -723,8 +965,9 @@ export const TTS = {
     const similarRow = h('label', { class: 'speak-row', hidden: true }, h('span', {}, 'Similar'), similar);
     const model = h('select', { class: 'sel', 'aria-label': 'Model' });
     const modelRow = h('label', { class: 'speak-row', hidden: true }, h('span', {}, 'Model'), model);
-    const credits = h('p', { class: 'speak-note' });
+    const credits = h('p', { class: 'speak-note speak-credits', role: 'status' });
     const note = h('p', { class: 'speak-note speak-status' });
+    let loadingVoices = false;
     const applyVoice = (value) => {
       this.voice = value;
       this.ahead?.clear();
@@ -758,7 +1001,9 @@ export const TTS = {
       this.paintModels();
       this.paintCredits();
     };
-    this.paintCredits = () => { credits.textContent = creditsLabel(this.creditView()) || this.creditNote || ''; };
+    this.paintCredits = () => {
+      credits.textContent = loadingVoices ? 'Loading ElevenLabs voices…' : creditsLabel(this.creditView()) || this.creditNote || '';
+    };
     this.paintModels = () => {
       const models = this.eleven() && isFreePlan(this.account) ? (this.speechModels || []) : [];
       modelRow.hidden = !models.length;
@@ -777,7 +1022,8 @@ export const TTS = {
       note.textContent = [this.elevenNote, this.modelNote].filter(Boolean).join(' ');
     };
     this.refreshPanel = async () => {
-      note.textContent = 'Loading ElevenLabs voices…';
+      loadingVoices = true;
+      this.paintCredits();
       try {
         const key = await getElevenKey();
         if (!key) {
@@ -802,6 +1048,7 @@ export const TTS = {
         this.elevenVoices = [];
         this.elevenNote = err?.message || 'ElevenLabs voices could not be loaded.';
       }
+      loadingVoices = false;
       fill();
     };
     const speed = h('input', { type: 'range', min: '0.7', max: '1.6', step: '0.1', value: this.rate, 'aria-label': 'Reading speed' });
@@ -810,7 +1057,7 @@ export const TTS = {
     const pitch = h('input', { type: 'range', min: '0.7', max: '1.4', step: '0.05', value: this.pitch, disabled: this.eleven(), 'aria-label': 'Pitch' });
     const pitchOut = h('b', {}, Number(this.pitch).toFixed(2));
     pitch.oninput = () => { pitchOut.textContent = (+pitch.value).toFixed(2); this.pitch = +pitch.value; setSettings({ ttsPitch: this.pitch }); };
-    speechSynthesis.addEventListener('voiceschanged', fill);
+    speechSynthesis.addEventListener('voiceschanged', fill, { signal: this.voicePanelEvents?.signal });
     fill();
     voice.onchange = () => applyVoice(voice.value);
     similar.onchange = () => { if (similar.value) { voice.value = similar.value; applyVoice(similar.value); } };
@@ -832,20 +1079,3 @@ export const TTS = {
     );
   },
 };
-
-/** Toolbar button. Hover or keyboard focus opens voice, speed, and pitch. Click still starts reading. */
-export function speakButton(title, run) {
-  const btn = ib('speak', title + '. Hover for voice and speed.', run);
-  const inner = h('div', { class: 'speak-pop-in' });
-  const pop = h('div', { class: 'speak-pop' }, inner);
-  const wrap = h('span', { class: 'speak-wrap' }, btn, pop);
-  let timer = 0;
-  const open = () => { clearTimeout(timer); timer = setTimeout(() => { wrap.classList.add('open'); TTS.refreshPanel?.(); }, 180); };
-  const shut = () => { clearTimeout(timer); timer = setTimeout(() => { if (!wrap.matches(':hover') && !wrap.contains(document.activeElement)) wrap.classList.remove('open'); }, 200); };
-  wrap.addEventListener('pointerenter', open);
-  wrap.addEventListener('pointerleave', shut);
-  wrap.addEventListener('focusin', () => wrap.classList.add('open'));
-  wrap.addEventListener('focusout', shut);
-  TTS.mountPanel(inner);
-  return wrap;
-}

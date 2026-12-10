@@ -1,7 +1,7 @@
 // PDF annotation layer: rendering + interactive tools + property bar
 import { h, icon, ib, esc, uid, clamp, modal, pickFile, readAsDataURL, showMenu, hideMenu, selectionMenu, HL_COLORS, toast, TTS, getSystemFonts, cachedSystemFonts, SYMBOL_FONT_RE } from '../util.js';
 import { arrowHead, lineShapes, LINE_STYLES, scriptMetrics, cssFontFamily, textFontSpec, STD_FONTS } from './pdf-export.js';
-import { findParagraph, caretAtPoint, setTextCaret, renderParagraphText, readParagraphRuns } from './pdf-paragraph.js';
+import { findParagraph, caretAtPoint, setTextCaret, renderParagraphText, readParagraphRuns, paragraphFirstLine, fitParagraphLines } from './pdf-paragraph.js';
 import { graphicsSvg } from './pdf-graphics.js';
 import { imageCanvas, imageCopyMenu } from './pdf-image-copy.js';
 import { colorPanel } from '../ui/color-picker.js';
@@ -14,6 +14,7 @@ const RECTLIKE = new Set(['rect', 'ellipse', 'whiteout', 'text', 'image']);
 export const TOOLS = [
   { id: 'select', icon: 'cursor', title: 'Select text & annotations (V)', key: 'v' },
   { id: 'hand', icon: 'hand', title: 'Pan (H)', key: 'h' },
+  { id: 'edittext', icon: 'edit', title: 'Edit (E)', key: 'e' },
   '|',
   { id: 'highlight', icon: 'highlight', title: 'Highlight (Alt+H)', props: ['color', 'width', 'opacity', 'border'], key: 'H' },
   { id: 'underline', icon: 'underline', title: 'Underline text', props: ['color', 'lineStyle', 'lineWidth'] },
@@ -26,7 +27,6 @@ export const TOOLS = [
   { id: 'arrow', icon: 'arrow', title: 'Arrow (A)', props: ['color', 'width', 'opacity'], key: 'a' },
   '|',
   { id: 'text', icon: 'text', title: 'Add text (T)', props: ['color', 'textfmt'], key: 't' },
-  { id: 'edittext', icon: 'edit', title: 'Edit (E)', key: 'e' },
   { id: 'note', icon: 'note', title: 'Sticky note (N)', props: ['color'], key: 'n' },
   { id: 'image', icon: 'image', title: 'Insert image (I)', key: 'i' },
   { id: 'signature', icon: 'sign', title: 'Signature (S)', key: 's' },
@@ -95,19 +95,22 @@ export class PdfTools {
   }
   moveToolCursor(e) {
     const spec = TOOL_CURSORS[this.app.scrollEl?.dataset.tool];
-    const overPage = e.target?.closest?.('.pdf-scroll');
-    if (!spec || !overPage || !this.toolCursor) { if (this.toolCursor) this.toolCursor.hidden = true; return; }
+    const overPage = spec && e.target?.closest?.('.pdf-scroll');
+    if (!spec || !overPage || !this.toolCursor) {
+      if (this.toolCursor && !this.toolCursor.hidden) this.toolCursor.hidden = true;
+      return;
+    }
     if (this.toolCursorImg.dataset.icon !== spec[0]) {
       this.toolCursorImg.src = chrome.runtime.getURL('viewer/cursors/' + spec[0]);
       this.toolCursorImg.dataset.icon = spec[0];
     }
-    this.toolCursor.hidden = false;
-    this.toolCursor.style.transform = `translate(${e.clientX - spec[1]}px, ${e.clientY - spec[2]}px)`;
-    let nib = this.toolCursor.querySelector('.cursor-nib');
-    if (!nib) { nib = h('i', { class: 'cursor-nib' }); this.toolCursor.prepend(nib); }
+    if (this.toolCursor.hidden) this.toolCursor.hidden = false;
+    this.toolCursor.style.transform = `translate3d(${e.clientX - spec[1]}px, ${e.clientY - spec[2]}px, 0)`;
+    let nib = this.cursorNib;
+    if (!nib) { nib = this.cursorNib = h('i', { class: 'cursor-nib' }); this.toolCursor.prepend(nib); }
     const pr = this.props[this.tool];
     const showNib = this.tool === 'pen' || (this.tool === 'highlight' && pr?.textOnly === false);
-    if (!showNib || !pr) { nib.hidden = true; return; }
+    if (!showNib || !pr) { if (!nib.hidden) nib.hidden = true; return; }
     const d = Math.min(72, Math.max(3, (pr.width || 2) * (this.app.scale || 1)));
     nib.hidden = false;
     nib.style.width = nib.style.height = d + 'px';
@@ -169,7 +172,7 @@ export class PdfTools {
     else if (id === 'signature') { const src = await this.signatureDialog(); if (!src) return; await this.prepareImage(src, 180); }
     else if (id === 'stamp') { const src = await this.stampDialog(); if (!src) return; await this.prepareImage(src, 160); }
     else this.pending = null;
-    if (id !== this.tool) { this.app.cancelVectorMarquee(); this.app.clearGraphic(); }
+    if (id !== this.tool) { this.app.clearGraphic(); }
     this.tool = id;
     for (const [k, b] of Object.entries(this.btns)) b.classList.toggle('on', k === id);
     this.btns.edittext.setAttribute('aria-pressed', String(id === 'edittext'));
@@ -311,6 +314,7 @@ export class PdfTools {
       fontSize: sm.size * s + 'px', lineHeight: (a.fontSize * (a.lh || 1.2) * s) + 'px',
       fontWeight: css ? css.weight : a.bold ? 700 : 400, fontStyle: css ? css.style : a.italic ? 'italic' : 'normal',
       fontFamily: css ? css.family : stdFam, textAlign: a.align || 'left', textIndent: (a.indent || 0) * s / scaleX + 'px',
+      wordSpacing: a.wordSpacing ? a.wordSpacing * s + 'px' : '',
       textDecorationLine: deco, textDecorationStyle: ulMap[a.ulStyle] || 'solid',
       textDecorationThickness: a.ulStyle === 'thick' ? '0.14em' : '0.065em',
       transform: [a.rotation && `rotate(${a.rotation}deg)`, shift && `translateY(${shift * s}px)`, scaleX !== 1 && `scaleX(${scaleX})`].filter(Boolean).join(' '),
@@ -655,10 +659,12 @@ export class PdfTools {
             d.style.userSelect = 'text';
           }
           d.ondblclick = () => {
+            if (this.app.minimalReader) return;
             if ((a.cover || a.edit) && this.tool === 'select') return;
             this.editText(pv, a, d);
           };
           layer.append(d);
+          if (a.paragraph) fitParagraphLines(d, a);
           if (autoFit && d.offsetWidth) {
             a.w = +(d.offsetWidth * scaleX / s).toFixed(2);
             a.h = +(d.offsetHeight / s).toFixed(2);
@@ -676,7 +682,7 @@ export class PdfTools {
         case 'note': {
           const d = h('div', { class: 'a-div a-note', 'data-id': a.id, title: a.text || 'Note', style: `z-index:${z}`, html: icon('note') });
           Object.assign(d.style, { left: a.x * s + 'px', top: a.y * s + 'px', background: a.color, transform: `scale(${Math.max(0.7, Math.min(1.4, s))})`, transformOrigin: '0 0' });
-          d.onclick = (e) => { if (this.tool === 'select') { e.stopPropagation(); this.openNote(pv, a); } };
+          d.onclick = (e) => { if (!this.app.minimalReader && this.tool === 'select') { e.stopPropagation(); this.openNote(pv, a); } };
           layer.append(d);
           break;
         }
@@ -684,6 +690,7 @@ export class PdfTools {
     });
     layer.onpointerdown = (e) => this.annotPointerDown(e, pv);
     layer.oncontextmenu = (e) => {
+      if (this.app.minimalReader) return;
       if (this.tool === 'edittext' && e.target.closest('.a-graphic-item')) return;
       if (!e.target.isContentEditable && e.target.closest('.a-text.is-edit') &&
           ['select', 'edittext'].includes(this.tool) && this.app.graphicSelectionAt(pv, this.app.toLocal(e, pv)).length > 1) return;
@@ -835,28 +842,82 @@ export class PdfTools {
     cap.setPointerCapture(e.pointerId);
     const touched = new Set();
     let last = null;
-    const hitAt = (cx, cy) => {
-      const pageEl = document.elementsFromPoint(cx, cy).find((n) => n.classList?.contains('pdf-page'));
-      const v = pageEl && this.app.views.get(pageEl.dataset.key); if (!v) return;
-      const [x, y] = this.app.toLocal({ clientX: cx, clientY: cy }, v);
-      const r = 7 / this.app.scale;
-      const list = this.annots(v.key); let hit = false;
-      for (let i = list.length - 1; i >= 0; i--) if (!list[i].edit && !['graphic-object', 'graphic-patch'].includes(list[i].type) && hitTest(list[i], x, y, r)) {
-        if (this.selected?.id === list[i].id) this.selected = null;
-        list.splice(i, 1); hit = true;
+    let pageBoxes = [];
+    let boxesDirty = true;
+    const refreshBoxes = () => {
+      boxesDirty = false;
+      const s = this.app.zoomMotion?.current ?? this.app.scale;
+      pageBoxes = [];
+      for (const v of this.app.views.values()) {
+        if (!v.outer?.isConnected) continue;
+        const r = v.outer.getBoundingClientRect();
+        if (!r.width || !r.height) continue;
+        pageBoxes.push({
+          v,
+          left: r.left,
+          top: r.top,
+          right: r.right,
+          bottom: r.bottom,
+          rot: v.entry.rot || 0,
+          s,
+          W: v.bw * s,
+          H: v.bh * s,
+        });
       }
-      if (hit) { touched.add(v.key); this.render(v); }
+    };
+    const onScroll = () => { boxesDirty = true; };
+    this.app.scrollEl?.addEventListener('scroll', onScroll, { passive: true });
+    const toLocalFast = (cx, cy, b) => {
+      const px = cx - b.left, py = cy - b.top;
+      let x, y;
+      switch (b.rot) {
+        case 90: x = py; y = b.H - px; break;
+        case 180: x = b.W - px; y = b.H - py; break;
+        case 270: x = b.W - py; y = px; break;
+        default: x = px; y = py;
+      }
+      return [x / b.s, y / b.s];
+    };
+    const hitAt = (cx, cy, dirty) => {
+      if (boxesDirty) refreshBoxes();
+      let box = null;
+      for (let i = 0; i < pageBoxes.length; i++) {
+        const b = pageBoxes[i];
+        if (cx >= b.left && cx <= b.right && cy >= b.top && cy <= b.bottom) { box = b; break; }
+      }
+      if (!box) return;
+      const v = box.v;
+      const list = this.annots(v.key);
+      if (!list.length) return;
+      const [x, y] = toLocalFast(cx, cy, box);
+      const r = 7 / box.s;
+      let hit = false;
+      for (let i = list.length - 1; i >= 0; i--) {
+        if (!list[i].edit && !['graphic-object', 'graphic-patch'].includes(list[i].type) && hitTest(list[i], x, y, r)) {
+          if (this.selected?.id === list[i].id) this.selected = null;
+          list.splice(i, 1);
+          hit = true;
+        }
+      }
+      if (hit) { touched.add(v.key); dirty.add(v); }
     };
     const step = (ev) => {
-      // interpolate so fast drags don't skip over thin strokes
       const p = [ev.clientX, ev.clientY];
-      if (last) { const n = Math.ceil(Math.hypot(p[0] - last[0], p[1] - last[1]) / 4); for (let k = 1; k <= n; k++) hitAt(last[0] + (p[0] - last[0]) * k / n, last[1] + (p[1] - last[1]) * k / n); }
-      else hitAt(...p);
+      const dirty = new Set();
+      if (last) {
+        const dist = Math.hypot(p[0] - last[0], p[1] - last[1]);
+        const n = Math.min(40, Math.max(1, Math.ceil(dist / 6)));
+        for (let k = 1; k <= n; k++) hitAt(last[0] + (p[0] - last[0]) * k / n, last[1] + (p[1] - last[1]) * k / n, dirty);
+      } else hitAt(p[0], p[1], dirty);
       last = p;
+      for (const v of dirty) this.render(v);
     };
     step(e);
     const up = () => {
-      cap.removeEventListener('pointermove', step); cap.removeEventListener('pointerup', up); cap.removeEventListener('pointercancel', up);
+      cap.removeEventListener('pointermove', step);
+      cap.removeEventListener('pointerup', up);
+      cap.removeEventListener('pointercancel', up);
+      this.app.scrollEl?.removeEventListener('scroll', onScroll);
       if (touched.size) { this.closePop(); this.app.commit([...touched]); }
     };
     cap.addEventListener('pointermove', step); cap.addEventListener('pointerup', up); cap.addEventListener('pointercancel', up);
@@ -864,6 +925,7 @@ export class PdfTools {
 
   /* ---------------- select / move / erase ---------------- */
   annotPointerDown(e, pv) {
+    if (this.app.minimalReader) return;
     const el = e.target.closest('[data-id]'); if (!el || e.button !== 0) return;
     const id = el.dataset.id;
     if (this.tool === 'eraser') {
@@ -1097,8 +1159,9 @@ export class PdfTools {
     };
   }
 
-  editExistingSpan(span, pv, { item, index }, point, single = false) {
+  async editExistingSpan(span, pv, { item, index }, point, single = false) {
     this.finishTextEdit();
+    const request = this.textEditRequest = {};
     const r = span.getBoundingClientRect();
     const a1 = this.app.toLocal({ clientX: r.left, clientY: r.top }, pv), a2 = this.app.toLocal({ clientX: r.right, clientY: r.bottom }, pv);
     const x = Math.min(a1[0], a2[0]), y = Math.min(a1[1], a2[1]), w = Math.abs(a2[0] - a1[0]), hh = Math.abs(a2[1] - a1[1]);
@@ -1108,7 +1171,8 @@ export class PdfTools {
     if (paragraph) { this.reopenTextEdit(pv, paragraph.id, point); return; }
     const hit = caretAtPoint(point, span);
     const offset = hit?.node === span.firstChild ? hit.offset : 0;
-    if (!single && this.editParagraph(span, pv, index, offset, edits)) return;
+    if (!single && await this.editParagraph(span, pv, index, offset, edits, request)) return;
+    if (this.textEditRequest !== request || !span.isConnected || this.tool !== 'edittext') return;
     const existing = edits.findLast((a) => a.sourceIndex === index)
       || edits.findLast((a) => a.sourceIndex == null && a.cover?.every((v, i) => Math.abs(v - oldCover[i]) < 0.75));
     if (existing) {
@@ -1130,16 +1194,25 @@ export class PdfTools {
       font: font.std, css: font.display, bold: font.bold, italic: font.italic,
       fontSize: fs, lh, pad: 0, nowrap: true, opacity: 1,
     };
+    const spec = textFontSpec(a, fs * 16);
+    if (!document.fonts.check(spec, a.text)) {
+      await document.fonts.load(spec, a.text).catch(() => {});
+      if (this.textEditRequest !== request || !span.isConnected || this.tool !== 'edittext') return;
+    }
+    const measure = document.createElement('canvas').getContext('2d');
+    const precision = 16;
+    measure.font = spec;
+    const nativeSpace = measure.measureText(' ').width / precision;
+    a.wordSpacing = Math.max(0, fs * 0.23 - nativeSpace);
     if (source) {
-      const measure = document.createElement('canvas').getContext('2d');
-      const precision = 16;
-      measure.font = textFontSpec(a, fs * precision);
       const m = measure.measureText(a.text);
+      const extraWidth = a.wordSpacing * (a.text.match(/[ \u00a0]/g) || []).length;
+      const textWidth = m.width / precision + extraWidth;
       // Match the PDF's advance width with the font used by the editor.
       a.x = source.x;
-      a.scaleX = source.width > 0 && m.width > 0 ? source.width * precision / m.width : 1;
+      a.scaleX = source.width > 0 && textWidth > 0 ? source.width / textWidth : 1;
       const left = Math.min(x, source.x - m.actualBoundingBoxLeft * a.scaleX / precision);
-      const right = Math.max(x + w, source.x + m.actualBoundingBoxRight * a.scaleX / precision);
+      const right = Math.max(x + w, source.x + (m.actualBoundingBoxRight / precision + extraWidth) * a.scaleX);
       const top = Math.min(y, source.baselineY - m.actualBoundingBoxAscent / precision);
       const bottom = Math.max(y + hh, source.baselineY + m.actualBoundingBoxDescent / precision);
       a.cover = [left - 0.5, top - 0.5, right - left + 1, bottom - top + 1];
@@ -1148,7 +1221,7 @@ export class PdfTools {
         a.y = source.baselineY;
         const angle = a.rotation * Math.PI / 180, cos = Math.cos(angle), sin = Math.sin(angle);
         const from = -m.actualBoundingBoxLeft * a.scaleX / precision - 1;
-        const to = Math.max(source.width, m.actualBoundingBoxRight * a.scaleX / precision) + 1;
+        const to = Math.max(source.width, (m.actualBoundingBoxRight / precision + extraWidth) * a.scaleX) + 1;
         const above = -m.actualBoundingBoxAscent / precision - 1, below = m.actualBoundingBoxDescent / precision + 1;
         a.coverPoints = [[from, above], [to, above], [to, below], [from, below]].map(([u, v]) => [source.x + u * cos - v * sin, source.baselineY + u * sin + v * cos]);
         const xs = a.coverPoints.map(p => p[0]), ys = a.coverPoints.map(p => p[1]);
@@ -1165,7 +1238,7 @@ export class PdfTools {
     // An inline marker measures the first CSS line's baseline at the current zoom.
     const d = pv.annotLayer.querySelector(`[data-id="${a.id}"]`);
     const marker = h('i', { style: { display: 'inline-block', width: '0', height: '0' } });
-    d.prepend(marker);
+    paragraphFirstLine(d).prepend(marker);
     const box = marker.getBoundingClientRect();
     const [x, y] = this.app.toLocal({ clientX: box.left, clientY: box.top }, pv);
     marker.remove();
@@ -1177,7 +1250,7 @@ export class PdfTools {
     d.style.top = a.y * this.app.scale + 'px';
   }
 
-  editParagraph(span, pv, clickedIndex, caretOffset, edits) {
+  async editParagraph(span, pv, clickedIndex, caretOffset, edits, request) {
     const viewport = pv.page.getViewport({ scale: 1 });
     const runs = [];
     for (const element of span.closest('.textLayer').querySelectorAll('span[role=presentation]')) {
@@ -1189,11 +1262,13 @@ export class PdfTools {
     const block = findParagraph(runs, clickedIndex);
     if (!block) return false;
     const blockRuns = block.lines.flatMap(line => line.runs);
+    const linesByRun = new Map(block.lines.flatMap(line => line.runs.map(run => [run, line])));
     if (blockRuns.length < 2) return false;
     const indices = blockRuns.map(run => run.index);
     if (edits.some(a => a.sourceIndices?.some(index => indices.includes(index)))) return false;
     const legacy = edits.filter(a => indices.includes(a.sourceIndex));
-    const base = blockRuns.reduce((longest, run) => run.item.str.length > longest.item.str.length ? run : longest);
+    const bodyRuns = blockRuns.filter(run => run.size >= linesByRun.get(run).size * 0.85);
+    const base = bodyRuns.reduce((longest, run) => run.item.str.length > longest.item.str.length ? run : longest);
     const fonts = new Map();
     const fontFor = run => {
       const name = run.item.fontName;
@@ -1201,6 +1276,17 @@ export class PdfTools {
       return fonts.get(name);
     };
     const font = fontFor(base);
+    // Measure the same faces that will paint the editor, including on its first open.
+    const pendingFonts = new Map();
+    for (const run of blockRuns) {
+      const { display } = fontFor(run);
+      const spec = textFontSpec({ css: display }, 16);
+      if (!pendingFonts.has(spec) && !document.fonts.check(spec, run.item.str)) {
+        pendingFonts.set(spec, document.fonts.load(spec, run.item.str));
+      }
+    }
+    if (pendingFonts.size) await Promise.allSettled(pendingFonts.values());
+    if (this.textEditRequest !== request || !span.isConnected || this.tool !== 'edittext') return true;
     const lineGap = block.lines.length > 1
       ? (block.lines.at(-1).baselineY - block.lines[0].baselineY) / (block.lines.length - 1)
       : base.size * 1.15;
@@ -1213,17 +1299,20 @@ export class PdfTools {
       const old = legacy.findLast(a => a.sourceIndex === run.index);
       const original = old?.text ?? run.item.str;
       const value = original.trim();
-      const sameLine = previous && Math.abs(run.baselineY - previous.baselineY) < base.size * 0.25;
+      const line = linesByRun.get(run);
+      const sameLine = previous && line === linesByRun.get(previous);
       const gap = previous ? run.x - previous.x - previous.width : 0;
       if (text && value && (!sameLine || gap > base.size * 0.12 || /\s$/.test(previous.item.str) || /^\s/.test(run.item.str))) {
-        content.push({ text: ' ' });
-        text += ' ';
+        const separator = sameLine ? ' ' : '\n';
+        content.push({ text: separator });
+        text += separator;
       }
       if (run.index === clickedIndex) caret = text.length + clamp(caretOffset - (original.length - original.trimStart().length), 0, value.length);
       const runFont = fontFor(run);
-      const style = old || run.item.fontName !== base.item.fontName || Math.abs(run.size - base.size) > 0.05
+      const raise = run.size <= line.size * 0.83 ? (line.baselineY - run.baselineY) / (old?.fontSize ?? run.size) : 0;
+      const style = old || raise || run.item.fontName !== base.item.fontName || Math.abs(run.size - base.size) > 0.05
         ? { font: old?.font ?? runFont.std, css: old?.css ?? runFont.display, bold: old?.bold ?? runFont.bold,
-          italic: old?.italic ?? runFont.italic, sizeRatio: (old?.fontSize ?? run.size) / base.size }
+          italic: old?.italic ?? runFont.italic, sizeRatio: (old?.fontSize ?? run.size) / base.size, raise }
         : undefined;
       if (value) { content.push({ text: value, style }); text += value; }
       previous = run;
@@ -1247,11 +1336,9 @@ export class PdfTools {
       covers, coverColor: bg, color: fg, opacity: 1, fontSize: base.size, lh: lineGap / base.size,
       font: font.std, css: font.display, bold: font.bold, italic: font.italic,
       indent: block.lines[0].left - block.left, align: alignedRight ? 'justify' : 'left', pad: 0, nowrap: false,
+      sourceLines: block.lines.map(line => ({ indent: line.left - block.left, width: line.right - line.left })),
     };
-    const measure = document.createElement('canvas').getContext('2d');
-    measure.font = textFontSpec(annotation, base.size * 16);
-    const measured = measure.measureText(base.item.str).width;
-    if (measured) annotation.scaleX = base.width * 16 / measured;
+    this.measureParagraphSpacing(annotation, bodyRuns, base);
 
     const previousAnnots = this.annots(pv.key).slice();
     if (legacy.length) this.app.state.annots[pv.key] = previousAnnots.filter(a => !legacy.includes(a));
@@ -1259,6 +1346,31 @@ export class PdfTools {
     this.alignTextBaseline(pv, annotation, block.lines[0].baselineY);
     this.reopenTextEdit(pv, annotation.id, caret, previousAnnots);
     return true;
+  }
+
+  measureParagraphSpacing(annotation, runs, base) {
+    const measure = document.createElement('canvas').getContext('2d');
+    measure.font = textFontSpec(annotation, base.size * 16);
+    const samples = [];
+    for (const run of runs) {
+      if (run.item.fontName !== base.item.fontName || Math.abs(run.size - base.size) > base.size * 0.05) continue;
+      const words = run.item.str.trim().split(/[ \u00a0]+/);
+      const letters = words.join('').length;
+      if (letters < 3) continue;
+      const glyphWidth = words.reduce((width, word) => width + measure.measureText(word).width, 0) / 16;
+      if (glyphWidth > 0) samples.push({ glyphWidth, spaces: words.length - 1, width: run.width * base.size / run.size });
+    }
+    const pick = (values, fraction) => values.sort((a, b) => a - b)[Math.floor((values.length - 1) * fraction)];
+    const wordScales = samples.filter(sample => !sample.spaces).map(sample => sample.width / sample.glyphWidth);
+    const [xx, xy, yx, yy] = base.item.transform;
+    const matrixScale = Math.hypot(xx, xy) / Math.hypot(yx, yy);
+    annotation.scaleX = clamp(wordScales.length >= 2 ? pick(wordScales, 0.5) : matrixScale || 1, 0.5, 2);
+    const gaps = samples.filter(sample => sample.spaces)
+      .map(sample => (sample.width / annotation.scaleX - sample.glyphWidth) / sample.spaces)
+      .filter(gap => gap > base.size * 0.12 && gap <= base.size * 0.6);
+    const desiredGap = clamp(pick(gaps, annotation.align === 'justify' ? 0.25 : 0.5) ?? base.size * 0.23,
+      base.size * 0.20, base.size * 0.42);
+    annotation.wordSpacing = Math.max(0, desiredGap - measure.measureText(' ').width / 16);
   }
 
   reopenTextEdit(pv, id, position, previousAnnots) {
@@ -1314,6 +1426,7 @@ export class PdfTools {
         d.removeAttribute('aria-multiline');
         a.runs = readParagraphRuns(d, a.text, a.runs);
         renderParagraphText(d, a);
+        fitParagraphLines(d, a);
       } else d.textContent = a.text;
       if (a.nowrap) { a.w = d.offsetWidth * (a.scaleX ?? 1) / s; a.h = d.offsetHeight / s; }
       else a.h = d.offsetHeight / s;
@@ -1324,6 +1437,11 @@ export class PdfTools {
       }
     };
     this.activeTextEdit = { pv, finish };
+    const startText = d.innerText.replace(/\n$/, '');
+    d.oninput = () => {
+      if (a.paragraph) fitParagraphLines(d, a);
+      this.app.setSaveAvailable(this.app.isDirty() || d.innerText.replace(/\n$/, '') !== startText);
+    };
     d.addEventListener('blur', () => {
       const menu = document.getElementById('ctx-menu');
       if (menu && !menu.hidden) {
@@ -1341,7 +1459,12 @@ export class PdfTools {
       e.stopPropagation();
       if (e.key === 'Escape') { hideMenu(); d.blur(); return; }
       const k = e.key.toLowerCase();
-      if ((e.ctrlKey || e.metaKey) && k === 's') { e.preventDefault(); this.app.save(); return; }
+      if ((e.ctrlKey || e.metaKey) && k === 's') {
+        e.preventDefault();
+        this.finishTextEdit();
+        if (this.app.isDirty()) this.app.save();
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && ['b', 'i', 'u', '=', '+'].includes(k)) {
         e.preventDefault(); // formatting applies to the whole box (keeps the PDF export exact)
         if (k === 'b' || k === 'i') {
@@ -1517,6 +1640,7 @@ export class PdfTools {
 
   /* ---------------- keyboard ---------------- */
   key(e) {
+    if (this.app.minimalReader) return;
     if (e.target.closest?.('input,textarea,select,[contenteditable=true]')) return;
     if ((e.key === 'Delete' || e.key === 'Backspace') && this.selected) { e.preventDefault(); this.deleteSelected(); return; }
     if (e.key === 'Escape' && !this.app.ui.propbar.hidden) { this.closePop(); return; }
@@ -1532,7 +1656,7 @@ export class PdfTools {
   /** Context menu for text selected in the PDF */
   selectionContext(e, text) {
     const rect = getSelection().getRangeAt(0).getBoundingClientRect();
-    showMenu(e.clientX, e.clientY, selectionMenu(text, rect, [
+    showMenu(e.clientX, e.clientY, selectionMenu(text, rect, this.app.minimalReader ? [] : [
       { colors: HL_COLORS, run: (c) => this.markupFromSelection('highlight', c) },
       { icon: 'highlight', label: 'Highlight', run: () => this.markupFromSelection('highlight') },
       { icon: 'underline', label: 'Underline', run: () => this.markupFromSelection('underline') },

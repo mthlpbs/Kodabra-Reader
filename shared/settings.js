@@ -15,6 +15,7 @@ export const DEFAULTS = {
   showSelectionBubble: true,
   theme: 'light',
   pageTheme: 'adaptive',
+  syncThemeWithPage: false,
   searchEngineId: 'google',
   searchEngines: DEFAULT_ENGINES.map((e) => ({ ...e })),
   openLinksInSheet: false,

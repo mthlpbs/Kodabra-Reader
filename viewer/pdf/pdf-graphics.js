@@ -264,6 +264,115 @@ export function graphicBounds(items) {
   return { x, y, w: right - x, h: bottom - y };
 }
 
+function isPageBackdrop(g, pageW, pageH) {
+  return pageW > 0 && pageH > 0 && g.w >= pageW * 0.9 && g.h >= pageH * 0.9;
+}
+
+function isPageDividerRule(g, pageW) {
+  return pageW > 0 && g.w >= pageW * 0.75 && g.h <= 3;
+}
+
+function boxContainsPoint(box, [px, py], pad = 0) {
+  return px >= box.x - pad && px <= box.x + box.w + pad && py >= box.y - pad && py <= box.y + box.h + pad;
+}
+
+function boxesNear(a, b, gap = 0) {
+  return a.x <= b.x + b.w + gap && a.x + a.w + gap >= b.x && a.y <= b.y + b.h + gap && a.y + a.h + gap >= b.y;
+}
+
+/** Hit-test whole tables (interior or border) and connected vector graphic clusters at a point. */
+export function findGraphicClusterAt(vectors, tables, pt, pageSize = {}, opts = {}) {
+  const pageW = pageSize?.width || 0;
+  const pageH = pageSize?.height || 0;
+  const pad = opts.pad ?? 4;
+  const clusterGap = opts.clusterGap ?? 8;
+  const hitTest = opts.hitTest ?? null;
+  const onText = Boolean(opts.onText);
+
+  // 1. Table hit first (interior OR border), preferring smallest enclosing table.
+  let matchedTable = null;
+  let matchedArea = Infinity;
+  for (const t of tables || []) {
+    if (!boxContainsPoint(t, pt, pad)) continue;
+    const area = t.w * t.h;
+    if (area < matchedArea) {
+      matchedTable = t;
+      matchedArea = area;
+    }
+  }
+  if (matchedTable) {
+    return {
+      kind: 'table',
+      table: matchedTable,
+      items: [matchedTable],
+      bounds: { x: matchedTable.x, y: matchedTable.y, w: matchedTable.w, h: matchedTable.h },
+    };
+  }
+
+  // 2. Filter vector pool, removing table members and full-page backdrops.
+  const tableMemberIds = new Set((tables || []).flatMap(t => (t.members || []).map(m => m.id)));
+  const pool = (vectors || []).filter(g => !tableMemberIds.has(g.id) && !isPageBackdrop(g, pageW, pageH));
+  if (!pool.length) return null;
+
+  // 3. Find seed vector at pt.
+  let seed = null;
+  if (typeof hitTest === 'function') {
+    const exact = hitTest(pool, pt);
+    if (exact && pool.some(g => g.id === exact.id) && !(onText && isPageDividerRule(exact, pageW))) {
+      seed = exact;
+    }
+  }
+  if (!seed) {
+    const seedPad = onText ? 1 : pad;
+    let bestArea = Infinity;
+    for (const g of pool) {
+      if (onText && isPageDividerRule(g, pageW)) continue;
+      if (!boxContainsPoint(g, pt, seedPad)) continue;
+      const area = Math.max(0.01, g.w) * Math.max(0.01, g.h);
+      if (area < bestArea) {
+        bestArea = area;
+        seed = g;
+      }
+    }
+  }
+  if (!seed) return null;
+
+  // 4. Flood-fill (BFS) connected / nearby vectors into one whole graphic.
+  const cluster = [seed];
+  const visited = new Set([seed.id]);
+  const queue = [seed];
+  for (let q = 0; q < queue.length; q++) {
+    const cur = queue[q];
+    for (const cand of pool) {
+      if (visited.has(cand.id) || isPageDividerRule(cand, pageW)) continue;
+      if (boxesNear(cur, cand, clusterGap)) {
+        visited.add(cand.id);
+        cluster.push(cand);
+        queue.push(cand);
+      }
+    }
+  }
+
+  let bounds = graphicBounds(cluster);
+  let addedContained = false;
+  for (const cand of pool) {
+    if (visited.has(cand.id) || isPageDividerRule(cand, pageW)) continue;
+    if (cand.x >= bounds.x - 1 && cand.y >= bounds.y - 1 &&
+        cand.x + cand.w <= bounds.x + bounds.w + 1 && cand.y + cand.h <= bounds.y + bounds.h + 1) {
+      visited.add(cand.id);
+      cluster.push(cand);
+      addedContained = true;
+    }
+  }
+  if (addedContained) bounds = graphicBounds(cluster);
+
+  // Guard against hijacking regular prose underlined by a single thin horizontal stroke.
+  if (onText && cluster.length === 1 && bounds.h <= 3) return null;
+
+  cluster.sort((a, b) => (a.operator ?? Infinity) - (b.operator ?? Infinity) || (a.part ?? 0) - (b.part ?? 0));
+  return { kind: 'vector', seed, items: cluster, bounds };
+}
+
 export function graphicAsset({ kind, x, y, w, h, commands, clips, fillRule, fill, stroke, strokeWidth, fillAlpha, strokeAlpha, cap, join, miter, dash }) {
   const clipPaths = [];
   for (let c = clips; c; c = c.previous) clipPaths.push({ commands: c.commands, rule: c.rule });

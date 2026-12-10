@@ -7,13 +7,13 @@
 <style>
   :root{color-scheme:light;--bg:#f4f5f7;--bar:#f4f5f7;--fg:#1c1c1e;--mut:#6c6c72;--line:rgba(0,0,0,.1);--soft:rgba(0,0,0,.05);--acc:#007aff;--acc-soft:rgba(0,122,255,.14);--field:#fff;--danger:#d12b3a}
   [data-theme=sepia]{color-scheme:light;--bg:#ece2cd;--bar:#ece2cd;--fg:#3b3127;--mut:#7d6e5c;--line:rgba(80,60,30,.13);--soft:rgba(120,95,60,.12);--acc:#b06d1f;--acc-soft:rgba(176,109,31,.15);--field:#faf3e4}
-  [data-theme=parchment]{color-scheme:light;--bg:#ffefdc;--bar:#ffefdc;--fg:#30271b;--mut:#685845;--line:#e8cead;--soft:rgba(126,81,0,.12);--acc:#7e5100;--acc-soft:#fed8a7;--field:#f4dfc6}
-  [data-theme=dark]{color-scheme:dark;--bg:#1c1c1f;--bar:#1c1c1f;--fg:#f2f2f7;--mut:#9a9aa3;--line:rgba(255,255,255,.1);--soft:rgba(255,255,255,.06);--acc:#0a84ff;--acc-soft:rgba(10,132,255,.22);--field:#2a2a2e}
+  [data-theme=parchment]{color-scheme:light;--bg:#ebe3d5;--bar:#ebe3d5;--fg:#26211a;--mut:#6b6154;--line:rgba(94,78,54,.18);--soft:rgba(118,96,64,.12);--acc:#8f6219;--acc-soft:rgba(143,98,25,.15);--field:#f6efe0}
+  [data-theme=dark]{color-scheme:dark;--bg:#2b2b2b;--bar:#383838;--fg:#f0f0f0;--mut:#a8a8a8;--line:rgba(255,255,255,.1);--soft:rgba(255,255,255,.08);--acc:#3b9eff;--acc-soft:rgba(59,158,255,.2);--field:#222222}
   [data-theme=black]{color-scheme:dark;--bg:#000;--bar:#000;--fg:#ececf0;--mut:#8e8e96;--line:rgba(255,255,255,.12);--soft:rgba(255,255,255,.06);--acc:#0a84ff;--acc-soft:rgba(10,132,255,.22);--field:#161618}
   *{box-sizing:border-box}
   html{color-scheme:inherit}
   body{margin:0;width:360px;background:var(--bg);color:var(--fg);font:13px/1.4 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
-  [data-theme=parchment] body{background-color:#ffefdc;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.47 0 0 0 0 0.32 0 0 0 0 0.16 0 0 0 0.16 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");background-size:154px 154px}
+  [data-theme=parchment] body{background-color:#ebe3d5;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.24 0 0 0 0 0.19 0 0 0 0 0.12 0 0 0 0.06 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");background-size:160px 160px}
   :focus-visible{outline:2px solid var(--acc);outline-offset:2px}
   header{position:sticky;top:0;z-index:1;display:flex;align-items:center;gap:10px;padding:10px 12px;background:var(--bar);border-bottom:1px solid var(--line)}
   header:focus-within{transform:none}
@@ -62,9 +62,13 @@
   .stack input{width:100%}
   .keyrow{display:flex;gap:6px;margin:0 0 8px}
   .keyrow input{flex:1;min-width:0;font-family:ui-monospace,Consolas,monospace}
-  button.quiet,button.pri{border:1px solid var(--line);background:var(--field);color:var(--fg);border-radius:8px;padding:7px 10px;font:600 12px inherit;cursor:pointer}
+  button.quiet,button.pri,button.danger{border:1px solid var(--line);background:var(--field);color:var(--fg);border-radius:8px;padding:7px 10px;font:600 12px inherit;cursor:pointer}
   button.pri{background:var(--acc);border-color:transparent;color:#fff}
+  button.danger{background:var(--danger);border-color:transparent;color:#fff}
   button.quiet:hover{background:var(--soft)}
+  button:disabled{opacity:.55;cursor:default}
+  .companion-actions{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px}
+  .companion-note{margin:2px 0 0;color:var(--mut);font-size:11.5px;line-height:1.4}
   .status{min-height:1.2em;margin:0 0 8px;color:var(--mut);font-size:12px}
   details{margin:2px 0 4px}
   summary{cursor:pointer;color:var(--acc);font-weight:600;font-size:12px}
@@ -89,7 +93,7 @@
 <body>
 <header>
   <div class="logo" aria-hidden="true"><img class="logo-glyph" src="../icons/glyph.png" alt="" width="28" height="28"><img class="logo-mark" src="../icons/mark.png" alt="" width="28" height="28"></div>
-  <div class="brand"><h1>Settings</h1><p>kodabra Reader</p></div>
+  <div class="brand"><h1>Settings</h1><p>Kodabra Reader</p></div>
   <div class="go">
     <button type="button" id="open"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Open</button>
     <button type="button" id="library"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V2H6.5A2.5 2.5 0 0 0 4 4.5z"/><path d="M20 17v5H6.5A2.5 2.5 0 0 1 4 19.5"/></svg>Library</button>
@@ -103,8 +107,8 @@
       <div class="themes" id="themes" role="radiogroup" aria-label="Theme">
         <button type="button" data-id="light" role="radio"><span class="swatch" style="background:#ffffff"></span><span>Light</span></button>
         <button type="button" data-id="sepia" role="radio"><span class="swatch" style="background:#ece2cd"></span><span>Sepia</span></button>
-        <button type="button" data-id="parchment" role="radio"><span class="swatch" style="background:#feebd5"></span><span>Parchment</span></button>
-        <button type="button" data-id="dark" role="radio"><span class="swatch" style="background:#3c3c44"></span><span>Dark</span></button>
+        <button type="button" data-id="parchment" role="radio"><span class="swatch" style="background:#f6efe0"></span><span>Parchment</span></button>
+        <button type="button" data-id="dark" role="radio"><span class="swatch" style="background:#383838"></span><span>Dark</span></button>
         <button type="button" data-id="black" role="radio"><span class="swatch" style="background:#111113"></span><span>Black</span></button>
       </div>
     </fieldset>
@@ -149,7 +153,7 @@
     <fieldset>
       <legend>Opening</legend>
       <label class="row">
-        <span class="copy"><span class="name">Open PDFs in kodabra</span><span class="desc">Web and local PDF links open here.</span></span>
+        <span class="copy"><span class="name">Open PDFs in Kodabra</span><span class="desc">Web and local PDF links open here.</span></span>
         <span class="sw"><input type="checkbox" id="autoOpenPdf"><em></em></span>
       </label>
       <label class="row">
@@ -157,9 +161,20 @@
         <span class="sw"><input type="checkbox" id="showSelectionBubble"><em></em></span>
       </label>
     </fieldset>
+    <fieldset id="companion-section">
+      <legend>Windows Companion</legend>
+      <p class="hint">Open local files from Explorer in this browser with format icons and live thumbnails.</p>
+      <p class="status" id="companionState" role="status">Checking status…</p>
+      <div class="companion-actions">
+        <button type="button" class="pri" id="companionInstall">Install companion</button>
+        <button type="button" class="danger" id="companionUninstall" hidden>Uninstall</button>
+        <button type="button" class="quiet" id="companionRefresh">Refresh</button>
+      </div>
+      <p class="companion-note">You can also uninstall Kodabra Reader from Windows Settings → Apps → Installed apps.</p>
+    </fieldset>
   </form>
 </main>
-<footer>Also opens EPUB, MOBI, FB2, TXT, CBZ, and CBR.</footer>
+<footer>Also opens EPUB, MOBI, FB2, Markdown, TXT, CBZ, and CBR.</footer>
 <script src="../shared/lookup-card.js"></script>
 <script type="module" src="popup.js"></script>
 </body>

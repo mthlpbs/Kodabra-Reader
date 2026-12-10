@@ -1,6 +1,6 @@
 // Builds the edited PDF with pdf-lib: page order/rotation, merged docs, blank pages,
 // form values, and all annotations (highlights, ink, shapes, text, images, notes, whiteout).
-import { renderParagraphText } from './pdf-paragraph.js';
+import { renderParagraphText, paragraphFirstLine, fitParagraphLines } from './pdf-paragraph.js';
 
 const L = () => window.PDFLib;
 
@@ -84,13 +84,15 @@ function paragraphFragments(a) {
     position: 'fixed', left: '-10000px', top: '0', visibility: 'hidden', pointerEvents: 'none',
     width: `${a.w / scaleX}px`, font: textFontSpec(a, size), lineHeight: `${a.fontSize * a.lh}px`,
     whiteSpace: 'pre-wrap', wordBreak: 'break-word', textAlign: a.align, textIndent: `${a.indent / scaleX}px`,
+    wordSpacing: a.wordSpacing ? `${a.wordSpacing}px` : '',
   });
   renderParagraphText(box, a);
   const marker = document.createElement('i');
   marker.style.display = 'inline-block';
-  box.prepend(marker);
+  paragraphFirstLine(box).prepend(marker);
   document.body.append(box);
   try {
+    fitParagraphLines(box, a);
     const origin = box.getBoundingClientRect();
     const shift = (a.baselineOffset ?? 0) - (marker.getBoundingClientRect().top - origin.top);
     marker.remove();
@@ -410,7 +412,8 @@ async function drawAnnots(doc, page, entry, annots, { font, LineCapStyle, PDFHex
             const pdfSize = measure ? size / Math.hypot(entry.vt[0], entry.vt[1]) : size;
             lines.forEach((ln, i) => {
               const naturalWidth = fontWidths[i];
-              const lw = (measure?.measureText(ln).width ?? naturalWidth) * (a.scaleX ?? 1);
+              const spacing = measure && a.wordSpacing ? (ln.match(/[ \u00a0]/g) || []).length * a.wordSpacing : 0;
+              const lw = ((measure?.measureText(ln).width ?? naturalWidth) + spacing) * (a.scaleX ?? 1);
               const ox = a.align === 'center' ? (avail - lw) / 2 : a.align === 'right' ? avail - lw : 0;
               const bx = a.x + pad + Math.max(0, ox), by = a.y + pad + dy + firstBaseline(a, size, lh) + a.fontSize * i * lh;
               const [px, py] = pointToPdf(bx, by);

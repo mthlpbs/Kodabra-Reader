@@ -105,10 +105,16 @@
     ? /dark|black/.test(document.documentElement.dataset.theme)
     : matchMedia('(prefers-color-scheme: dark)').matches;
 
-  async function loadSettings() {
-    const r = await send({ type: 'ink:settings' });
-    if (r.ok) state.tl = r.data.targetLang || 'en';
+  // Ask the background for the target language at most once per page, and never make the card wait for it:
+  // when the extension's background worker is asleep or busy, that round trip alone took seconds.
+  let settingsP = null;
+  function loadSettings() {
+    settingsP ||= send({ type: 'ink:settings' }).then((r) => { if (r.ok) state.tl = r.data.targetLang || 'en'; else settingsP = null; });
+    return settingsP;
   }
+  try {
+    chrome.storage?.onChanged?.addListener((ch) => { const tl = ch.settings?.newValue?.targetLang; if (tl) state.tl = tl; });
+  } catch { /* storage not available here */ }
 
   // Fit the card inside the window: below the selection if it fits, else above,
   // else on the roomier side with a reduced (scrollable) height. Re-runs as content loads / window resizes.
@@ -150,12 +156,30 @@
     if (e.target instanceof Element && e.target.closest('.bubble')) return;
     hideBubble();
   }, true);
+  addEventListener('wheel', (e) => {
+    if (!bubble) return;
+    const onBubble = e.composedPath().includes(bubble);
+    hideBubble();
+    if (!onBubble || e.ctrlKey || e.metaKey) return;
+    const under = document.elementFromPoint(e.clientX, e.clientY);
+    const scroller = under?.closest?.('.pdf-scroll, .book-viewport.scroll, .book-viewport.paged.fixed-layout, .md-read-pane, .md-textarea');
+    if (scroller) {
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? (scroller.clientHeight || 600) : 1;
+      scroller.scrollBy({ left: e.deltaX * unit, top: e.deltaY * unit });
+    } else if (under?.closest?.('.book-wrap')) {
+      under.dispatchEvent(new WheelEvent('wheel', {
+        deltaX: e.deltaX, deltaY: e.deltaY, deltaZ: e.deltaZ, deltaMode: e.deltaMode,
+        clientX: e.clientX, clientY: e.clientY, shiftKey: e.shiftKey,
+        bubbles: true, cancelable: true,
+      }));
+    }
+  }, { capture: true, passive: true });
 
   async function show({ mode = 'translate', text, rect } = {}) {
     text = (text || '').trim();
     if (!text) return;
     ensureHost(); hideBubble();
-    await loadSettings();
+    loadSettings();
     state.mode = mode; state.text = text;
     anchor = rect ? { left: rect.left, top: rect.top, bottom: rect.bottom, width: rect.width } : null;
     dragged = false;
@@ -194,6 +218,8 @@
 
   async function doTranslate() {
     const res = card.querySelector('.res');
+    await loadSettings();
+    if (!card || state.mode !== 'translate') return;
     const r = await send({ type: 'ink:translate', text: state.text, tl: state.tl });
     if (!card || state.mode !== 'translate') return;
     if (!r.ok) { res.innerHTML = `<div class="err">${esc(r.error)}</div>`; return; }

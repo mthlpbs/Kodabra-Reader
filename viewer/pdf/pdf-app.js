@@ -1,8 +1,8 @@
 // PDF viewer + editor
-import { $, $$, h, icon, ib, esc, uid, clamp, toast, loading, modal, prompt, pickFile, readAsDataURL, downloadBlob, showMenu, selectionMenu, TTS, speakButton, Library, PAGE_THEMES, startLens, formatIconUrl, openSettingsPopup, getSettings } from '../util.js';
+import { $, $$, h, icon, ib, esc, uid, clamp, toast, loading, modal, prompt, pickFile, readAsDataURL, downloadBlob, showMenu, selectionMenu, TTS, Library, PAGE_THEMES, startLens, formatIconUrl, openSettingsPanel, getSettings, findBar, paintFindSteps, revealFindResult } from '../util.js';
 import { PdfTools, bbox } from './pdf-tools.js';
 import { buildPdf } from './pdf-export.js';
-import { collectGraphics, graphicAt, graphicAsset, graphicBounds, graphicsSvg, renderGraphicRegion } from './pdf-graphics.js';
+import { collectGraphics, graphicAt, graphicAsset, graphicBounds, graphicsSvg, renderGraphicRegion, findGraphicClusterAt } from './pdf-graphics.js';
 import { outlineLabelAt, readOutlineLabel } from './pdf-outline-text.js';
 import { findTables, tableBorderAt, tableMarkdown } from './pdf-table.js';
 import { imageCanvas, imageCopyMenu } from './pdf-image-copy.js';
@@ -172,24 +172,27 @@ class PdfApp {
 
   /* ================= UI ================= */
   buildUI() {
-    const { center, right, status, view, sidebar } = this.ui;
+    const { center, right, view } = this.ui;
     this.tools = new PdfTools(this);
     view.append(this.scrollEl = h('div', { class: 'pdf-scroll', tabindex: 0 }, this.pagesEl = h('div', { class: 'pdf-pages' })));
     this.tools.buildToolbar(center);
     this.references = new PdfReferences(this);
     const chromeBtn = $('#btn-chrome'); if (chromeBtn) chromeBtn.hidden = true;
 
-    this.undoBtn = ib('undo', 'Undo (Ctrl+Z)', () => this.undo());
-    this.redoBtn = ib('redo', 'Redo (Ctrl+Y)', () => this.redo());
-    right.append(this.undoBtn, this.redoBtn, h('span', { class: 'sep' }),
-      ib('search', 'Find (Ctrl+F)', () => this.openSearch()),
-      ib('lens', 'Text recognition via Google Lens', () => startLens()),
-      speakButton('Read aloud from this page', () => this.readAloud()),
-      ib('print', 'Print (Ctrl+P)', () => this.print()),
-      ib('save', 'Save (Ctrl+S)', () => this.save()),
-      ib('more', 'More', (e) => this.moreMenu(e)));
+    this.undoBtn = ib('undo', 'Undo (Ctrl+Z)', () => this.undo(), { class: 'ib pdf-regular-action' });
+    this.redoBtn = ib('redo', 'Redo (Ctrl+Y)', () => this.redo(), { class: 'ib pdf-regular-action' });
+    this.saveBtn = ib('save', 'Save (Ctrl+S)', () => this.save(), { class: 'ib pdf-regular-action', disabled: true });
+    this.moreBtn = ib('more', 'More', (e) => this.moreMenu(e));
+    this.readerActions = [
+      { icon: 'search', label: 'Find (Ctrl+F)', run: () => this.toggleSearch() },
+      { icon: 'lens', label: 'Text recognition via Google Lens', run: () => startLens() },
+      { icon: 'speak', label: 'Read aloud from this page', run: () => this.readAloud() },
+      { icon: 'print', label: 'Print (Ctrl+P)', run: () => this.print() },
+    ];
+    right.append(this.undoBtn, this.redoBtn, h('span', { class: 'sep pdf-regular-action' }),
+      ...this.readerActions.map(({ icon, label, run }) => ib(icon, label, run, { class: 'ib pdf-regular-action' })),
+      this.saveBtn, this.moreBtn);
 
-    status.hidden = false;
     this.pageInput = h('input', { class: 'page-input', value: 1, inputmode: 'numeric', 'aria-label': 'Page number' });
     this.pageInput.onchange = () => this.goTo(clamp(+this.pageInput.value - 1, 0, this.state.pages.length - 1));
     this.pageCount = h('span', { class: 'foot-of' });
@@ -201,23 +204,25 @@ class PdfApp {
       this.setZoomMode(this.zoomMode);
       if (!this.zoomMotion) this.rerenderVisible();
     });
-    status.append(
-      h('div', { class: 'foot-cluster', role: 'group', 'aria-label': 'Pages' },
+    this.pageControls = h('div', { class: 'foot-cluster pdf-bottom-controls pdf-bottom-left', role: 'group', 'aria-label': 'Pages' },
         ib('left', 'Previous page', () => this.goTo(this.cur - 1)),
         h('label', { class: 'foot-page' }, this.pageInput, this.pageCount),
-        ib('right', 'Next page', () => this.goTo(this.cur + 1))),
-      h('span', { class: 'grow' }),
-      this.dirtyLbl = h('span', { class: 'hint foot-hint' }),
-      h('span', { class: 'grow' }),
-      h('div', { class: 'foot-cluster', role: 'group', 'aria-label': 'Zoom' },
+        ib('right', 'Next page', () => this.goTo(this.cur + 1)));
+    this.zoomControls = h('div', { class: 'foot-cluster pdf-bottom-controls pdf-bottom-right', role: 'group', 'aria-label': 'Zoom' },
         ib('zoom-out', 'Zoom out (Ctrl+-)', () => this.zoomBy(1 / 1.15)),
         this.zoomBtn,
         ib('zoom-in', 'Zoom in (Ctrl+=)', () => this.zoomBy(1.15)),
         h('span', { class: 'foot-rule' }),
         ib('fit-w', 'Fit width', () => this.setZoomMode('width')),
         ib('fit-p', 'Fit page', () => this.setZoomMode('page')),
-        this.spreadBtn));
+        this.spreadBtn);
 
+    this.minimalPageCount = h('span', { class: 'pdf-minimal-page-count' });
+    this.minimalControls = h('div', { class: 'foot-cluster pdf-bottom-controls pdf-bottom-right', role: 'group', 'aria-label': 'Page and fit controls', hidden: true },
+      this.minimalPageCount,
+      ib('fit-w', 'Fit width', () => this.setZoomMode('width')),
+      ib('fit-p', 'Fit page', () => this.setZoomMode('page')));
+    view.append(this.pageControls, this.zoomControls, this.minimalControls);
     this.buildSidebar();
     this.ctx.toggleSidebar(false);
 
@@ -234,7 +239,10 @@ class PdfApp {
       else if (e.deltaMode === 2) dy *= this.scrollEl.clientHeight || 800;
       if (dy) this.pinchBy(clamp(Math.exp(-dy / 100), 0.75, 1.25), { x: e.clientX, y: e.clientY });
     }, { passive: false });
-    this.scrollEl.addEventListener('pointerdown', () => this.finishZoom(), { capture: true });
+    const clearSelBubbleTimer = () => { clearTimeout(this.selBubbleTimer); this.selBubbleTimer = 0; };
+    this.scrollEl.addEventListener('pointerdown', () => { clearSelBubbleTimer(); this.finishZoom(); }, { capture: true });
+    this.scrollEl.addEventListener('contextmenu', clearSelBubbleTimer, { capture: true });
+    this.scrollEl.addEventListener('wheel', clearSelBubbleTimer, { capture: true, passive: true });
     // hand tool panning
     this.scrollEl.addEventListener('pointerdown', (e) => {
       if (this.tools.tool !== 'hand' || e.button !== 0) return;
@@ -253,24 +261,22 @@ class PdfApp {
         setTimeout(() => this.tools.markupFromSelection(this.tools.tool), 0); return;
       }
       if (this.tools.tool !== 'select' || e.button !== 0) return;
-      setTimeout(() => {
+      clearTimeout(this.selBubbleTimer);
+      this.selBubbleTimer = setTimeout(() => {
+        this.selBubbleTimer = 0;
         const sel = getSelection(), t = sel.toString().trim();
         const host = sel.anchorNode?.nodeType === 1 ? sel.anchorNode : sel.anchorNode?.parentElement;
         if (!t || !sel.rangeCount || !host?.closest('.textLayer, .a-text.is-edit')) return;
-        window.InkLookup.showBubble(t, sel.getRangeAt(0).getBoundingClientRect(), [['highlight', 'Highlight', () => this.tools.markupFromSelection('highlight')]]);
+        window.InkLookup.showBubble(t, sel.getRangeAt(0).getBoundingClientRect(), this.minimalReader ? [] : [['highlight', 'Highlight', () => this.tools.markupFromSelection('highlight')]]);
       }, 10);
     });
     this.scrollEl.addEventListener('click', (e) => {
-      if (!VECTOR_TOOLS.has(this.tools.tool) || this.vectorDragClick || e.target.closest('input, textarea, select, [contenteditable=true]')) return;
+      if (!VECTOR_TOOLS.has(this.tools.tool) || e.target.closest('input, textarea, select, [contenteditable=true]')) return;
       const pv = this.views.get(e.target.closest('.pdf-page')?.dataset.key);
       if (!pv) { this.clearGraphic(); return; }
       const multi = e.shiftKey || e.ctrlKey || e.metaKey;
       if (this.tools.tool === 'select' && !multi) {
-        const request = this.clearGraphic();
-        if (this.editableSpanAt(pv, e)) return;
-        this.tableAtPoint(pv, this.toLocal(e, pv)).then(table => {
-          if (table && request === this.graphicRequest && this.views.get(pv.key) === pv) this.addGraphicSelection(pv, table, false);
-        }).catch(() => {});
+        this.clearGraphic();
         return;
       }
       const replacement = e.target.closest('.a-text.is-edit');
@@ -288,7 +294,7 @@ class PdfApp {
       this.selectGraphicAt(pv, e, multi, span);
     });
     this.scrollEl.addEventListener('dblclick', async (e) => {
-      if (this.tools.tool !== 'edittext' || this.vectorDragClick || e.target.closest('input, textarea, select, [contenteditable=true]')) return;
+      if (this.tools.tool !== 'edittext' || e.target.closest('input, textarea, select, [contenteditable=true]')) return;
       const pv = this.views.get(e.target.closest('.pdf-page')?.dataset.key);
       if (!pv || this.editableSpanAt(pv, e)) return;
       const request = this.graphicRequest;
@@ -320,73 +326,10 @@ class PdfApp {
       });
     });
     addEventListener('keydown', this.onKey = (e) => this.key(e));
-    this.installVectorMarquee();
     this.installTextSelection();
     this.ro = new ResizeObserver(() => this.onResize());
     this.ro.observe(this.scrollEl);
     this.watchPixelRatio();
-  }
-
-  installVectorMarquee() {
-    const scroll = this.scrollEl;
-    scroll.addEventListener('pointerdown', (e) => {
-      this.vectorDragClick = false;
-      if (e.button !== 0 || !e.isPrimary || e.pointerType === 'touch' || !VECTOR_TOOLS.has(this.tools.tool)) return;
-      const target = e.target;
-      if (target.closest('.gh, .sel-box, .draw-capture, button, input, textarea, select, a, [contenteditable=true]')) return;
-      const explicit = e.shiftKey || e.ctrlKey || e.metaKey;
-      const nativeText = target.closest('.textLayer span[role=presentation], .a-text');
-      if (!explicit && nativeText) {
-        if (this.tools.tool === 'select' && this.graphicSelection.size) this.clearGraphic();
-        return;
-      }
-      if (target.closest('[data-id]:not(.a-graphic-item, .a-text.is-edit)')) return;
-      const pv = this.views.get(target.closest('.pdf-page')?.dataset.key);
-      if (!pv || pv.entry.src < 0) return;
-      this.vectorPress = { pv, tool: this.tools.tool, pointerId: e.pointerId, start: this.toLocal(e, pv), clientX: e.clientX, clientY: e.clientY };
-      if (explicit && !nativeText) e.preventDefault();
-    }, true);
-    scroll.addEventListener('pointermove', (e) => {
-      const drag = this.vectorPress;
-      if (drag?.pointerId !== e.pointerId) return;
-      const { pv, tool, start } = drag;
-      if (this.tools.tool !== tool || this.views.get(pv.key) !== pv) { this.cancelVectorMarquee(); return; }
-      if (!drag.frame) {
-        if (Math.hypot(e.clientX - drag.clientX, e.clientY - drag.clientY) < 5) return;
-        this.clearGraphic();
-        this.vectorDragClick = true;
-        getSelection().removeAllRanges();
-        drag.frame = h('div', { class: 'pdf-graphic-selection pdf-vector-marquee', 'aria-hidden': 'true' });
-        pv.inner.append(drag.frame);
-        scroll.setPointerCapture(e.pointerId);
-      }
-      const [px, py] = this.toLocal(e, pv);
-      const x = clamp(px, 0, pv.bw), y = clamp(py, 0, pv.bh);
-      drag.box = { x: Math.min(x, start[0]), y: Math.min(y, start[1]), w: Math.abs(x - start[0]), h: Math.abs(y - start[1]) };
-      this.paintGraphicBounds(drag.frame, drag.box);
-      e.preventDefault();
-    });
-    scroll.addEventListener('pointerup', (e) => {
-      const drag = this.vectorPress;
-      if (drag?.pointerId !== e.pointerId) return;
-      this.cancelVectorMarquee();
-      if (!drag.box) return;
-      const promise = this.selectGraphicsIn(drag.pv, drag.box);
-      this.vectorPending = promise;
-      promise.finally(() => { if (this.vectorPending === promise) this.vectorPending = null; });
-    });
-    const cancel = (e) => { if (this.vectorPress?.pointerId === e.pointerId) this.cancelVectorMarquee(); };
-    scroll.addEventListener('pointercancel', cancel);
-    scroll.addEventListener('lostpointercapture', cancel);
-    scroll.addEventListener('pointerleave', () => { if (!this.vectorPress?.frame) this.cancelVectorMarquee(); });
-  }
-
-  cancelVectorMarquee() {
-    const drag = this.vectorPress;
-    this.vectorPress = null;
-    if (!drag) return;
-    drag.frame?.remove();
-    if (this.scrollEl.hasPointerCapture(drag.pointerId)) this.scrollEl.releasePointerCapture(drag.pointerId);
   }
 
   installTextSelection() {
@@ -422,22 +365,25 @@ class PdfApp {
       }
     };
     const stop = () => {
-      if (!this.dragSelecting) return;
-      const scrolled = this.scrollEl.scrollTop !== startScrollTop;
+      const wasSelecting = this.dragSelecting;
+      const scrolled = wasSelecting && this.scrollEl.scrollTop !== startScrollTop;
       this.dragSelecting = false;
       resetLayer();
       if (scrolled) this.onScroll();
     };
     this.scrollEl.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return;
+      if (e.button !== 0 || e.defaultPrevented) { stop(); return; }
       resetLayer();
-      this.dragSelecting = !this.vectorPress && !!e.target.closest('.textLayer') && !this.scrollEl.classList.contains('hand');
+      this.dragSelecting = !!e.target.closest('.textLayer') && !this.scrollEl.classList.contains('hand');
       if (!this.dragSelecting) return;
       startScrollTop = this.scrollEl.scrollTop;
       if (this.textRuns.has(e.target)) moveEnd(e.target, false);
     }, { signal });
     document.addEventListener('pointerup', stop, { capture: true, signal });
     document.addEventListener('pointercancel', stop, { capture: true, signal });
+    document.addEventListener('dragstart', stop, { capture: true, signal });
+    document.addEventListener('contextmenu', stop, { capture: true, signal });
+    document.addEventListener('wheel', stop, { capture: true, passive: true, signal });
     window.addEventListener('blur', stop, { signal });
     document.addEventListener('selectionchange', () => {
       if (!this.dragSelecting) return;
@@ -456,10 +402,11 @@ class PdfApp {
   key(e) {
     if (e.target.closest?.('input,textarea,select,[contenteditable=true]')) return;
     const k = e.key.toLowerCase(), c = e.ctrlKey || e.metaKey;
-    if (e.key === 'Escape') { this.cancelVectorMarquee(); this.clearGraphic(); }
+    if (this.minimalReader && c && ['z', 'y', 's'].includes(k)) { e.preventDefault(); return; }
+    if (e.key === 'Escape') { this.clearGraphic(); }
     else if (c && k === 'z' && !e.shiftKey) { e.preventDefault(); this.undo(); }
     else if (c && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); this.redo(); }
-    else if (c && k === 's') { e.preventDefault(); this.save(); }
+    else if (c && k === 's') { e.preventDefault(); if (this.dirty) this.save(); }
     else if (c && k === 'p') { e.preventDefault(); this.print(); }
     else if (c && k === 'f') { e.preventDefault(); this.openSearch(); }
     else if (c && (k === '=' || k === '+')) { e.preventDefault(); this.zoomBy(1.15); }
@@ -496,6 +443,7 @@ class PdfApp {
     this.scrollEl.scrollLeft = anchor.left || 0;
     this.cur = i;
     this.pageInput.value = i + 1;
+    this.syncMinimalPageCount();
   }
   restoreScroll(anchor) {
     if (!anchor) return;
@@ -505,7 +453,6 @@ class PdfApp {
   }
   layout(focus) {
     this.finishZoom();
-    this.cancelVectorMarquee();
     this.clearGraphic();
     const anchor = this.captureScroll();
     const keepPage = this.cur || 0;
@@ -936,7 +883,7 @@ class PdfApp {
   renderLinksAndForms(pv, vp, annots) {
     const { entry, inner } = pv;
     inner.querySelector('.link-layer')?.remove(); inner.querySelector('.form-layer')?.remove();
-    const links = h('div', { class: 'link-layer' }), forms = h('div', { class: 'form-layer' });
+    const links = h('div', { class: 'link-layer' }), forms = h('div', { class: 'form-layer', inert: this.minimalReader });
     const native = [];
     for (const a of annots) {
       if (!a.rect) continue;
@@ -1065,6 +1012,7 @@ class PdfApp {
   }
   /** Keep the current page thumbnail in view while the document scrolls. */
   syncThumb() {
+    this.syncMinimalPageCount();
     const body = this.sbBody;
     const key = this.state.pages[this.cur]?.key;
     if (!body || !key || this.sbTab !== 'pages' || this.ui.sidebar.hidden) return;
@@ -1078,6 +1026,9 @@ class PdfApp {
     const br = body.getBoundingClientRect(), tr = current.getBoundingClientRect(), pad = 12;
     if (tr.top < br.top + pad) body.scrollTop -= br.top + pad - tr.top;
     else if (tr.bottom > br.bottom - pad) body.scrollTop += tr.bottom - (br.bottom - pad);
+  }
+  syncMinimalPageCount() {
+    if (this.minimalReader) this.minimalPageCount.textContent = `${(this.cur ?? 0) + 1}/${this.state.pages.length}`;
   }
   onSidebarShow() { this.syncThumb(); }
 
@@ -1151,11 +1102,15 @@ class PdfApp {
 
   pageMenuItems(pv, pt, e) {
     const idx = this.state.pages.findIndex((p) => p.key === pv.key);
+    const reading = [
+      { icon: 'speak', label: 'Read this page aloud', run: () => this.readAloud(idx) },
+      imageCopyMenu('Copy page as image', async () => ({ canvas: await this.pageImageCanvas(pv) })),
+    ];
+    if (this.minimalReader) return reading;
     return [
       { icon: 'note', label: 'Add note here', run: () => { const n = this.tools.add(pv.key, { type: 'note', x: pt[0], y: pt[1], text: '', color: '#ffd400' }); this.tools.openNote(pv, n); } },
       { icon: 'text', label: 'Add text here', run: () => { this.tools.setTool('text').then(() => this.tools.drawStart({ button: 0, preventDefault() {}, clientX: e.clientX, clientY: e.clientY }, pv, null)); } },
-      { icon: 'speak', label: 'Read this page aloud', run: () => this.readAloud(idx) },
-      imageCopyMenu('Copy page as image', async () => ({ canvas: await this.pageImageCanvas(pv) })),
+      ...reading,
       '-',
       { icon: 'rotate', label: 'Rotate page', run: () => this.rotatePages([pv.key]) },
       { icon: 'page-plus', label: 'Insert blank page after', run: () => this.insertBlank(idx) },
@@ -1220,24 +1175,26 @@ class PdfApp {
     return tables.some(t => containsGraphic(t, label, 1)) || vectors.some(g => g.w < pv.bw * 0.97 && g.h < pv.bh * 0.97 && g.h <= label.h * 6 && containsGraphic(g, label, 1));
   }
 
-  async selectGraphicsIn(pv, box) {
-    const request = this.graphicRequest;
-    const vectors = await this.svgVectors(pv).catch(() => []);
-    const tables = await this.pageTables(pv, vectors);
-    if (request !== this.graphicRequest || this.views.get(pv.key) !== pv) return;
-    const selectedTables = tables.filter(t => containsGraphic(box, t, 0.5));
-    const members = new Set(selectedTables.flatMap(t => t.members.map(g => g.id)));
-    const selected = [...selectedTables, ...vectors.filter(g => !members.has(g.id) && containsGraphic(box, g, 0.5))];
-    for (const span of pv.inner.querySelectorAll('.textLayer span[role=presentation]')) {
-      const label = this.textGraphic(pv, span);
-      if (label && !selectedTables.some(t => containsGraphic(t, label, 1)) && containsGraphic(box, label, 0.5) && this.isVectorLabel(pv, label, vectors, tables)) selected.push(label);
+  setGraphicClusterSelection(pv, items, bounds, kind, handles = false) {
+    const request = this.clearGraphic();
+    if (!items.length) return request;
+    const outline = h('div', { class: 'pdf-graphic-selection', 'data-graphic-type': kind, 'aria-hidden': 'true' });
+    this.paintGraphicBounds(outline, bounds);
+    if (handles && items.length === 1 && ['vector', 'table'].includes(items[0].kind)) {
+      const graphic = items[0];
+      for (const dir of ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']) {
+        const handle = h('div', { class: `gh gh-${dir}` });
+        handle.onpointerdown = (e) => this.resizeGraphic(e, pv, graphic, dir, outline);
+        handle.onclick = (e) => { e.preventDefault(); e.stopPropagation(); };
+        outline.append(handle);
+      }
     }
-    for (const a of this.tools.annots(pv.key)) {
-      if (a.type !== 'text' || !a.edit) continue;
-      const label = this.editedTextGraphic(a);
-      if (!selectedTables.some(t => containsGraphic(t, label, 1)) && containsGraphic(box, label, 0.5) && this.isVectorLabel(pv, label, vectors, tables)) selected.push(label);
-    }
-    for (const item of selected) this.addGraphicSelection(pv, item, false);
+    pv.inner.append(outline);
+    this.graphicPage = pv.key;
+    items.forEach((graphic, index) => {
+      this.graphicSelection.set(graphic.id, { graphic, outline: index === 0 ? outline : null });
+    });
+    return request;
   }
 
   graphicSelectionAt(pv, [x, y]) {
@@ -1251,7 +1208,7 @@ class PdfApp {
   }
 
   clearGraphic() {
-    for (const { outline } of this.graphicSelection.values()) outline.remove();
+    for (const { outline } of this.graphicSelection.values()) outline?.remove();
     this.graphicSelection.clear();
     this.graphicPage = null;
     return ++this.graphicRequest;
@@ -1297,8 +1254,8 @@ class PdfApp {
     const tableCell = !!label && tables.some(t => containsGraphic(t, label, 1));
     const single = !!label?.source.rotation || tableCell ||
       (!!graphic && graphic.w < pv.bw * 0.97 && graphic.h < pv.bh * 0.97 && inside);
-    this.tools.editExistingSpan(span, pv, run, point, single);
-    if (!tableCell && graphic?.kind === 'vector' && inside) this.tools.openSelectedTextMenu(pv, point);
+    await this.tools.editExistingSpan(span, pv, run, point, single);
+    if (request === this.graphicRequest && !tableCell && graphic?.kind === 'vector' && inside) this.tools.openSelectedTextMenu(pv, point);
   }
 
   async vectorUnder(pv, box) {
@@ -1410,37 +1367,77 @@ class PdfApp {
   }
 
   async openGraphicMenu(pv, point, pageItems, editing) {
-    await this.vectorPending;
     if (this.views.get(pv.key) !== pv || !VECTOR_TOOLS.has(this.tools.tool)) return;
     let request = ++this.graphicRequest;
     const span = this.editableSpanAt(pv, point);
     const pt = this.toLocal(point, pv);
-    let items = this.graphicSelectionAt(pv, pt);
-    const vectors = await this.svgVectors(pv).catch(() => []);
+    const [allGraphics, vectors] = await Promise.all([
+      this.visibleGraphics(pv).catch(() => []),
+      this.svgVectors(pv).catch(() => []),
+    ]);
     const tables = await this.pageTables(pv, vectors);
-    const supplied = span && this.textGraphic(pv, span);
-    if (supplied && !this.isVectorLabel(pv, supplied, vectors, tables)) items = [];
-    if (items.length < 2 && items[0]?.kind !== 'table') {
-      const table = tableBorderAt(tables, pt, Math.max(0.75, 3 / this.scale));
-      const graphic = table || (editing ? await this.graphicAtPoint(pv, point, span).catch(() => null) : null);
-      if (request !== this.graphicRequest || this.views.get(pv.key) !== pv) return;
-      if (graphic && !items.some(g => g.id === graphic.id)) {
+    if (request !== this.graphicRequest || this.views.get(pv.key) !== pv) return;
+
+    const pad = Math.max(2, 4 / this.scale);
+    this.hitContext ??= document.createElement('canvas').getContext('2d');
+    const clusterHit = findGraphicClusterAt(vectors, tables, pt, { width: pv.bw, height: pv.bh }, {
+      pad,
+      clusterGap: 8,
+      onText: Boolean(span),
+      hitTest: (pool, p) => graphicAt(pool, p, this.hitContext, false),
+    });
+    const topGraphic = !span ? graphicAt(allGraphics, pt, this.hitContext, false) : null;
+
+    let actions = [];
+    if (!editing) {
+      if (clusterHit?.kind === 'table') {
+        request = this.setGraphicClusterSelection(pv, [clusterHit.table], clusterHit.bounds, 'table', false);
+        actions = [
+          imageCopyMenu('Copy graphic as image', () => ({ svg: this.selectionSvg(pv, [clusterHit.table], vectors, tables) })),
+          { icon: 'copy', label: 'Copy as Markdown table', run: () => this.copyTablesMarkdown(pv, [clusterHit.table]) },
+        ];
+      } else if (topGraphic?.kind === 'image') {
         request = this.clearGraphic();
-        this.addGraphicSelection(pv, graphic, editing);
-        items = [graphic];
+        actions = [...this.imageMenuItems(pv, topGraphic)];
+      } else if (clusterHit?.kind === 'vector') {
+        request = this.setGraphicClusterSelection(pv, clusterHit.items, clusterHit.bounds, 'vector', false);
+        actions = [imageCopyMenu('Copy graphic as image', () => ({ svg: this.selectionSvg(pv, clusterHit.items, vectors, tables) }))];
+      } else if (!span) {
+        const image = graphicAt(allGraphics, pt, this.hitContext, true);
+        if (image) {
+          request = this.clearGraphic();
+          actions = [...this.imageMenuItems(pv, image)];
+        }
       }
-    }
-    if (request !== this.graphicRequest) return;
-    const svgItems = items.filter(g => g.kind === 'table' || isSvgVector(g) || this.isVectorLabel(pv, g, vectors, tables));
-    const copy = svgItems.length ? imageCopyMenu('Copy graphic as image', () => ({ svg: this.selectionSvg(pv, svgItems, vectors, tables) })) : null;
-    const selectedTables = items.filter(g => g.kind === 'table');
-    const actions = editing && items.length ? this.editGraphicMenuItems(pv, items, point, copy) : copy ? [copy] : [];
-    if (selectedTables.length) actions.push({ icon: 'copy', label: 'Copy as Markdown table', run: () => this.copyTablesMarkdown(pv, selectedTables) });
-    if (!editing && !items.length && !span) {
-      const image = await this.findGraphic(pv, pt, true).catch(() => null);
+    } else {
+      let items = this.graphicSelectionAt(pv, pt);
+      const supplied = span && this.textGraphic(pv, span);
+      if (supplied && !this.isVectorLabel(pv, supplied, vectors, tables)) items = [];
+      if (clusterHit?.kind === 'table' && items.length < 2) {
+        request = this.setGraphicClusterSelection(pv, [clusterHit.table], clusterHit.bounds, 'table', true);
+        items = [clusterHit.table];
+      } else if (items.length < 2 && items[0]?.kind !== 'table') {
+        const graphic = await this.graphicAtPoint(pv, point, span).catch(() => null);
+        if (request !== this.graphicRequest || this.views.get(pv.key) !== pv) return;
+        if (graphic && !items.some(g => g.id === graphic.id)) {
+          request = this.clearGraphic();
+          this.addGraphicSelection(pv, graphic, true);
+          items = [graphic];
+        }
+      }
       if (request !== this.graphicRequest) return;
-      if (image) actions.push(...this.imageMenuItems(pv, image));
+      const svgItems = items.filter(g => g.kind === 'table' || isSvgVector(g) || this.isVectorLabel(pv, g, vectors, tables));
+      const wholeCluster = items.length === 1 && isSvgVector(items[0]) && clusterHit?.kind === 'vector' && clusterHit.items.length > 1;
+      const copy = wholeCluster
+        ? imageCopyMenu('Copy graphic as image', () => ({ svg: this.selectionSvg(pv, clusterHit.items, vectors, tables) }))
+        : svgItems.length
+          ? imageCopyMenu('Copy graphic as image', () => ({ svg: this.selectionSvg(pv, svgItems, vectors, tables) }))
+          : null;
+      const selectedTables = items.filter(g => g.kind === 'table');
+      actions = items.length ? this.editGraphicMenuItems(pv, items, point, copy) : [];
+      if (selectedTables.length) actions.push({ icon: 'copy', label: 'Copy as Markdown table', run: () => this.copyTablesMarkdown(pv, selectedTables) });
     }
+
     if (actions.length) pageItems = [...actions, '-', ...pageItems];
     showMenu(point.clientX, point.clientY, pageItems);
   }
@@ -1480,8 +1477,10 @@ class PdfApp {
   }
 
   imageMenuItems(pv, graphic) {
+    const copy = imageCopyMenu('Copy image as', async () => ({ canvas: await this.graphicImageCanvas(pv, graphic) }));
+    if (this.minimalReader) return [copy];
     return [
-      imageCopyMenu('Copy image as', async () => ({ canvas: await this.graphicImageCanvas(pv, graphic) })),
+      copy,
       { icon: 'copy', label: 'Cut', run: () => this.cutPageImage(pv, graphic) },
       { icon: 'image', label: 'Replace image…', run: () => this.replacePageImage(pv, graphic) },
       { icon: 'cursor', label: 'Change position', run: () => this.liftPageImage(pv, graphic) },
@@ -1900,8 +1899,12 @@ class PdfApp {
       .sort((a, b) => (a.operator ?? Number.MAX_SAFE_INTEGER) - (b.operator ?? Number.MAX_SAFE_INTEGER) || (a.part ?? 0) - (b.part ?? 0));
     const objects = graphics.map(g => ({ x: g.x, y: g.y, w: g.w, h: g.h, asset: g.asset || graphicAsset(g) }));
     const texts = new Map(items.filter(g => this.isVectorLabel(pv, g, vectors, tables)).map(g => [g.id, g]));
-    const inside = text => !pickedTables.some(t => containsGraphic(t, text, 1)) &&
-      graphics.some(g => containsGraphic(g, text, 1)) && this.isVectorLabel(pv, text, vectors, tables);
+    const clusterBounds = graphics.length ? graphicBounds(graphics) : null;
+    const isPageSized = Boolean(clusterBounds && clusterBounds.w >= pv.bw * 0.95 && clusterBounds.h >= pv.bh * 0.95);
+    const inside = text => !pickedTables.some(t => containsGraphic(t, text, 1)) && (
+      (graphics.some(g => containsGraphic(g, text, 1)) && this.isVectorLabel(pv, text, vectors, tables)) ||
+      (graphics.length > 1 && clusterBounds && !isPageSized && containsGraphic(clusterBounds, text, 2))
+    );
     for (const span of pv.inner.querySelectorAll('.textLayer span[role=presentation]')) {
       const text = this.textGraphic(pv, span);
       if (text && inside(text)) texts.set(text.id, text);
@@ -1984,7 +1987,11 @@ class PdfApp {
   }
 
   /* ================= history ================= */
-  serial() { return JSON.stringify({ pages: this.state.pages, annots: this.state.annots, forms: this.state.forms }); }
+  serial() {
+    // Rendering can create empty annotation lists for visible pages.
+    const annots = Object.fromEntries(Object.entries(this.state.annots).filter(([, list]) => list.length));
+    return JSON.stringify({ pages: this.state.pages, annots, forms: this.state.forms });
+  }
   snapshot() {
     const snap = this.serial();
     if (this.history[this.hIndex] === snap) return;
@@ -2013,13 +2020,15 @@ class PdfApp {
   updateUndo() { this.undoBtn.disabled = this.hIndex <= 0; this.redoBtn.disabled = this.hIndex >= this.history.length - 1; }
   syncDirty() {
     this.dirty = !!this.saved && this.serial() !== this.saved;
-    if (this.dirtyLbl) this.dirtyLbl.textContent = this.dirty ? '● Unsaved changes' : '';
+    this.setSaveAvailable(this.dirty);
+  }
+  setSaveAvailable(available) {
+    this.saveBtn.disabled = !available;
   }
   isDirty() { return !!this.dirty; }
   async discard() {
     clearTimeout(this.dt);
     this.dirty = false;
-    if (this.dirtyLbl) this.dirtyLbl.textContent = '';
     await chrome.storage.local.remove('pdfdraft:' + this.ctx.id);
   }
 
@@ -2121,27 +2130,85 @@ class PdfApp {
   async moreMenu(e) {
     const r = e.currentTarget.getBoundingClientRect();
     rememberLinksInSheet(!!(await getSettings()).openLinksInSheet);
-    const fs = !!document.fullscreenElement;
+    const fs = window.InkChrome.isFull?.() ?? !!document.fullscreenElement;
+    const showFullInMenu = $('#btn-full')?.hidden !== false;
     showMenu(r.left, r.bottom + 6, [
       { heading: 'Page colors' },
-      { label: 'Page colors', segments: PAGE_THEMES, current: window.InkChrome.pageTheme(), run: (id) => window.InkChrome.setPageTheme(id) },
+      {
+        label: 'Page colors',
+        segments: PAGE_THEMES,
+        current: window.InkChrome.pageTheme(),
+        run: (id) => window.InkChrome.setPageTheme(id),
+        toggle: {
+          label: 'Match reader theme',
+          checked: !!window.InkChrome.syncThemeWithPage?.(),
+          onChange: (on) => window.InkChrome.setSyncThemeWithPage?.(on),
+        },
+      },
       { heading: 'View' },
-      { icon: 'full', label: fs ? 'Exit full screen' : 'Full screen', run: () => window.InkChrome.toggleFull() },
+      { icon: 'book', label: 'Minimal reader', on: !!this.minimalReader, run: () => this.toggleMinimalReader() },
+      ...(this.minimalReader ? [
+        ...this.readerActions,
+        { icon: 'zoom-in', label: 'Zoom', items: [
+          { label: 'Zoom in', run: () => this.zoomBy(1.15) },
+          { label: 'Zoom out', run: () => this.zoomBy(1 / 1.15) },
+          ...this.zoomMenuItems().filter(item => item !== '-'),
+        ] },
+      ] : []),
+      ...(showFullInMenu ? [{ icon: fs ? 'full-exit' : 'full', label: fs ? 'Exit full screen' : 'Full screen', run: () => window.InkChrome.toggleFull() }] : []),
       { icon: 'pages', label: 'Two-page view', on: this.spread, run: () => this.spreadBtn.click() },
       hyperlinkMenuItem(),
-      { heading: 'Pages' },
-      { icon: 'merge', label: 'Insert pages from PDF…', run: async () => { const files = await pickFile('application/pdf', true); if (files?.length) this.mergeFiles(files, this.cur + 1); } },
-      { icon: 'page-plus', label: 'Insert blank page', run: () => this.insertBlank(this.cur) },
-      { icon: 'rotate', label: 'Rotate all pages', run: () => this.rotatePages(this.state.pages.map((p) => p.key)) },
-      { icon: 'extract', label: 'Extract current page…', run: () => this.save({ onlyKeys: [this.state.pages[this.cur].key], suffix: '-page' + (this.cur + 1) }) },
+      ...(!this.minimalReader ? [
+        { heading: 'Pages' },
+        { icon: 'merge', label: 'Insert pages from PDF…', run: async () => { const files = await pickFile('application/pdf', true); if (files?.length) this.mergeFiles(files, this.cur + 1); } },
+        { icon: 'page-plus', label: 'Insert blank page', run: () => this.insertBlank(this.cur) },
+        { icon: 'rotate', label: 'Rotate all pages', run: () => this.rotatePages(this.state.pages.map((p) => p.key)) },
+        { icon: 'extract', label: 'Extract current page…', run: () => this.save({ onlyKeys: [this.state.pages[this.cur].key], suffix: '-page' + (this.cur + 1) }) },
+      ] : []),
       { heading: 'Document' },
-      { icon: 'form', label: 'Save with flattened forms', run: () => this.save({ flattenForms: true, suffix: '-flattened' }) },
+      ...(!this.minimalReader ? [{ icon: 'form', label: 'Save with flattened forms', run: () => this.save({ flattenForms: true, suffix: '-flattened' }) }] : []),
       { icon: 'globe', label: 'Document properties', run: () => this.properties() },
       '-',
-      { icon: 'settings', label: 'Settings', run: () => openSettingsPopup() },
-      '-',
-      { icon: 'trash', label: 'Discard all edits', danger: true, run: async () => { if (!confirm('Discard all unsaved edits and reload the original?')) return; await chrome.storage.local.remove('pdfdraft:' + this.ctx.id); location.reload(); } },
+      { icon: 'settings', label: 'Settings', run: () => openSettingsPanel() },
+      ...(!this.minimalReader ? ['-',
+        { icon: 'trash', label: 'Discard all edits', danger: true, run: async () => { if (!confirm('Discard all unsaved edits and reload the original?')) return; await chrome.storage.local.remove('pdfdraft:' + this.ctx.id); location.reload(); } },
+      ] : []),
     ]);
+  }
+  setMinimalReader(on) {
+    this.minimalReader = on;
+    this.pageControls.hidden = on;
+    this.zoomControls.hidden = on;
+    this.minimalControls.hidden = !on;
+    for (const form of $$('.form-layer', this.scrollEl)) form.inert = on;
+    this.syncMinimalPageCount();
+    $('#topbar').classList.toggle('pdf-minimal', on);
+    const title = $('#doc-title');
+    if (on) {
+      this.ui.center.append(title);
+      this.tools.setTool('select');
+      this.clearGraphic();
+    } else {
+      $('.tb-left').append(title);
+    }
+    if (!this.destroyed) this.sidebarRefresh();
+  }
+  toggleMinimalReader() {
+    const on = !this.minimalReader;
+    if (this.reducedMotion.matches || !document.startViewTransition) {
+      this.setMinimalReader(on);
+      return;
+    }
+    if (this.toolbarTransition) return;
+    document.documentElement.classList.add('pdf-toolbar-transition');
+    this.toolbarTransition = document.startViewTransition(() => {
+      if (!this.destroyed && this.scrollEl.isConnected) this.setMinimalReader(on);
+    });
+    const done = () => {
+      document.documentElement.classList.remove('pdf-toolbar-transition');
+      this.toolbarTransition = null;
+    };
+    this.toolbarTransition.finished.then(done, done);
   }
   async properties() {
     const { info } = await this.state.docs[0].pdf.getMetadata().catch(() => ({ info: {} }));
@@ -2154,12 +2221,15 @@ class PdfApp {
   }
   zoomMenu(e) {
     const r = e.currentTarget.getBoundingClientRect();
-    showMenu(r.left, r.top - 290, [
+    showMenu(r.left, r.top - 290, this.zoomMenuItems());
+  }
+  zoomMenuItems() {
+    return [
       { icon: 'fit-w', label: 'Fit width', run: () => this.setZoomMode('width') },
       { icon: 'fit-p', label: 'Fit page', run: () => this.setZoomMode('page') },
       { icon: 'zoom-in', label: 'Automatic', kbd: 'Ctrl+0', run: () => this.setZoomMode('auto') },
       '-', ...[0.5, 0.75, 1, 1.25, 1.5, 2, 3].map((z) => ({ icon: 'search', label: z * 100 + '%', run: () => this.zoom(z) })),
-    ]);
+    ];
   }
 
   /* ================= read aloud ================= */
@@ -2190,13 +2260,16 @@ class PdfApp {
     return this.textCache.get(k);
   }
   async readAloud(from = this.cur) {
+    const request = this.readRequest = {};
     const items = [];
     for (let i = from; i < Math.min(this.state.pages.length, from + 40); i++) {
       const t = await this.pageText(this.state.pages[i]);
+      if (this.readRequest !== request || !this.scrollEl.isConnected) return;
       items.push(...pageBeats(t.spoken || '', i));
     }
     if (!items.length) return toast('No readable text on this page (it may be a scanned image)', 'err');
-    TTS.play(items, { label: `Reading from page ${from + 1}`, onItem: (it) => { if (it.page !== this.cur) this.goTo(it.page); } });
+    TTS.play(items, { label: `Reading from page ${from + 1}`, startPaused: true, showOptions: true,
+      onItem: (it) => { if (it.page !== this.cur) this.goTo(it.page); } });
   }
 
   /* ================= search ================= */
@@ -2204,40 +2277,61 @@ class PdfApp {
     this.ctx.toggleSidebar(true); this.sbTab = 'search'; this.sidebarRefresh();
     setTimeout(() => $('#pdf-search')?.focus(), 30);
   }
+  toggleSearch() {
+    const sb = $('#sidebar');
+    const isOpen = Boolean(sb && !sb.hidden && !sb.classList.contains('collapsed'));
+    if (isOpen && this.sbTab === 'search') {
+      this.ctx.toggleSidebar(false);
+      return;
+    }
+    this.openSearch();
+  }
   async runSearch(q) {
-    this.search = { q, results: [], cur: -1 };
+    q = q.trim();
+    const search = this.search = { q, results: [], cur: -1, pending: !!q };
     $$('.hl-search', this.pagesEl).forEach((e) => e.remove());
-    if (!q.trim()) return this.sidebarRefresh('search');
+    if (!q) return this.sidebarRefresh('search');
     const needle = q.toLowerCase();
     const resEl = $('#pdf-search-res'); if (resEl) resEl.innerHTML = '<div class="sb-empty">Searching…</div>';
     for (let i = 0; i < this.state.pages.length; i++) {
       const entry = this.state.pages[i];
       const { joined = '' } = (await this.pageText(entry)) || {};
+      if (this.search !== search || !this.scrollEl.isConnected) return;
       const low = joined.toLowerCase(); let pos = 0, n = 0;
       while ((pos = low.indexOf(needle, pos)) >= 0) {
-        this.search.results.push({ page: i, key: entry.key, nth: n++, snippet: joined.slice(Math.max(0, pos - 40), pos + needle.length + 60), at: Math.min(40, pos) });
+        search.results.push({ page: i, key: entry.key, nth: n++, snippet: joined.slice(Math.max(0, pos - 40), pos + needle.length + 60), at: Math.min(40, pos) });
         pos += needle.length;
       }
     }
+    search.pending = false;
+    const restoreFocus = document.activeElement?.id === 'pdf-search';
     this.sidebarRefresh('search');
+    if (restoreFocus) $('#pdf-search')?.focus();
     if (this.scale < 0.3) this.rerenderVisible();
     for (const pv of this.views.values()) if (pv.rendered?.hasLayers) this.paintSearch(pv);
     if (this.search.results.length) this.gotoResult(0);
   }
   gotoResult(i) {
-    const R = this.search.results; if (!R.length) return;
-    this.search.cur = (i + R.length) % R.length;
-    const r = R[this.search.cur];
+    const search = this.search, R = search.results;
+    if (!R.length || search.pending || i < 0 || i >= R.length) return;
+    this.search.cur = i;
+    const r = R[i];
     this.goTo(r.page, false);
     const pv = this.views.get(r.key);
-    const go = () => { this.paintSearch(pv); const el = $('.hl-search.cur', pv.inner); el?.scrollIntoView({ block: 'center' }); };
+    const go = () => {
+      if (this.search !== search) return;
+      this.paintSearch(pv);
+      $('.hl-search.cur', pv.inner)?.scrollIntoView({ block: 'center' });
+    };
     pv.rendered?.scale === this.scale && pv.rendered?.hasLayers ? go() : this.renderPage(pv, { immediate: true }).then(go);
-    $$('.search-res', this.ui.sidebar).forEach((e, j) => e.style.background = j === this.search.cur ? 'var(--acc-soft)' : '');
-    const c = $('#pdf-search-count'); if (c) c.textContent = `${this.search.cur + 1} / ${R.length}`;
+    $$('.search-res', this.sbBody).forEach((e, j) => e.classList.toggle('on', j === i));
+    revealFindResult(this.sbBody, i);
+    paintFindSteps(this.sbBody, i, R.length);
+    const c = $('#pdf-search-count'); if (c) c.textContent = `${i + 1} / ${R.length}`;
   }
   paintSearch(pv) {
     $$('.hl-search', pv.inner).forEach((e) => e.remove());
-    const q = this.search.q.toLowerCase(); if (!q) return;
+    const q = this.search.q.toLowerCase(); if (!q || this.search.pending) return;
     const tl = $('.textLayer', pv.inner); if (!tl) return;
     const nodes = []; const w = document.createTreeWalker(tl, NodeFilter.SHOW_TEXT); let n, text = '';
     while ((n = w.nextNode())) { nodes.push([n, text.length]); text += n.data; }
@@ -2262,12 +2356,7 @@ class PdfApp {
 
   /* ================= sidebar ================= */
   buildSidebar() {
-    const sb = this.ui.sidebar; sb.innerHTML = '';
-    sb.append(h('div', { class: 'doc-meta sb-file' },
-      h('img', { class: 'fmt-inline', src: formatIconUrl('pdf'), alt: 'PDF' }),
-      h('div', { class: 'doc-meta-text' },
-        h('div', { class: 'doc-meta-title' }, this.ui.title.textContent || this.ctx.name),
-        h('div', { class: 'hint' }, 'PDF'))));
+    const sb = this.ui.sidebarContent; sb.innerHTML = '';
     this.sbTabs = h('div', { class: 'sb-tabs' });
     for (const [id, ic, label] of [['pages', 'grid', 'Pages'], ['outline', 'toc', 'Outline'], ['annots', 'note', 'Notes'], ['search', 'search', 'Search']]) {
       const noOutline = id === 'outline' && !this.outline?.length;
@@ -2278,7 +2367,11 @@ class PdfApp {
   }
   sidebarRefresh(only) {
     if (!this.sbBody || (only && only !== this.sbTab)) return;
-    $$('.sb-tab', this.sbTabs).forEach((b) => b.classList.toggle('on', b.dataset.t === this.sbTab));
+    for (const button of $$('.sb-tab', this.sbTabs)) {
+      const active = button.dataset.t === this.sbTab;
+      button.classList.toggle('on', active);
+      button.setAttribute('aria-pressed', String(active));
+    }
     this.sbBody.innerHTML = ''; this.sbFoot.innerHTML = ''; this.sbFoot.hidden = true;
     this.thumbIO?.disconnect();
     ({ pages: () => this.sbPages(), outline: () => this.sbOutline(), annots: () => this.sbAnnots(), search: () => this.sbSearch() })[this.sbTab]();
@@ -2289,10 +2382,11 @@ class PdfApp {
     let dragFrom = null;
     this.state.pages.forEach((p, i) => {
       const swap = p.rot % 180 !== 0, tw = 176, th = (swap ? p.w / p.h : p.h / p.w) * tw;
-      const t = h('div', { class: 'thumb' + (i === this.cur ? ' cur' : '') + (this.selectedThumbs.has(p.key) ? ' sel' : ''), 'data-key': p.key, draggable: 'true' },
+      const t = h('div', { class: 'thumb' + (i === this.cur ? ' cur' : '') + (!this.minimalReader && this.selectedThumbs.has(p.key) ? ' sel' : ''), 'data-key': p.key, draggable: String(!this.minimalReader) },
         h('div', { class: 'tbox', style: `width:${tw}px;height:${th}px` }), `${i + 1}`,
-        h('div', { class: 'tact' }, ib('rotate', 'Rotate', (e) => { e.stopPropagation(); this.rotatePages([p.key]); }), ib('trash', 'Delete', (e) => { e.stopPropagation(); this.deletePages([p.key]); })));
+        this.minimalReader ? null : h('div', { class: 'tact' }, ib('rotate', 'Rotate', (e) => { e.stopPropagation(); this.rotatePages([p.key]); }), ib('trash', 'Delete', (e) => { e.stopPropagation(); this.deletePages([p.key]); })));
       t.onclick = (e) => {
+        if (this.minimalReader) { this.goTo(i); return; }
         if (e.ctrlKey || e.metaKey) { this.selectedThumbs.has(p.key) ? this.selectedThumbs.delete(p.key) : this.selectedThumbs.add(p.key); t.classList.toggle('sel'); this.thumbFoot(); return; }
         if (e.shiftKey && this.selectedThumbs.size) { const keys = this.state.pages.map((x) => x.key); const last = keys.indexOf([...this.selectedThumbs].pop()); const [a, b] = [Math.min(last, i), Math.max(last, i)]; keys.slice(a, b + 1).forEach((k) => this.selectedThumbs.add(k)); this.sidebarRefresh(); return; }
         this.goTo(i);
@@ -2309,6 +2403,7 @@ class PdfApp {
     requestAnimationFrame(() => $('.thumb.cur', grid)?.scrollIntoView({ block: 'nearest' }));
   }
   thumbFoot() {
+    if (this.minimalReader) return;
     const f = this.sbFoot; f.innerHTML = ''; f.hidden = false;
     const sel = [...this.selectedThumbs];
     if (sel.length) {
@@ -2334,19 +2429,32 @@ class PdfApp {
     }
     box.innerHTML = ''; box.append(c);
   }
-  async sbOutline() {
+  sbOutline() {
     const outline = this.outline;
     if (!outline?.length) { this.sbBody.innerHTML = '<div class="sb-empty">This document has no outline.</div>'; return; }
-    const walk = (items, lvl) => { for (const it of items) {
-      const b = h('button', { class: 'toc-item', style: `padding-left:${8 + lvl * 14}px;${it.bold ? 'font-weight:650' : ''}` }, it.title);
-      b.onclick = () => {
+
+    // A single wrapper bookmark can repeat the document title, including a PDF-authored abbreviation.
+    const normalize = (title) => title.toLowerCase().replace(/\s+/g, ' ').trim();
+    const title = normalize(this.ui.title.textContent || this.ctx.name);
+    const root = outline[0];
+    const rootTitle = normalize(root.title);
+    const prefix = rootTitle.replace(/\s*(?:\.{3,}|…+)$/u, '');
+    const documentBookmark = outline.length === 1 && root.items?.length && !root.url &&
+      (rootTitle === title || (prefix && prefix !== rootTitle && title.startsWith(prefix))) ? root : null;
+
+    const renderList = (items, level = 0) => h('ul', { class: 'pdf-outline-list', role: 'list' }, items.map(it => {
+      const jump = () => {
         if (!it.url) { this.goToDest(0, it.dest); return; }
         if (linksOpenInSheet() && /^https?:\/\//i.test(it.url)) { openWebPage(it.url, it.url); return; }
         globalThis.open(it.url, '_blank', 'noopener');
       };
-      this.sbBody.append(b); if (it.items?.length) walk(it.items, lvl + 1);
-    } };
-    walk(outline, 0);
+      const button = h('button', {
+        type: 'button', class: 'toc-item', dir: 'auto',
+        style: `--toc-level:${level};${it.bold ? 'font-weight:650' : ''}`, onclick: jump,
+      }, it.title);
+      return h('li', {}, button, it.items?.length ? renderList(it.items, level + 1) : null);
+    }));
+    this.sbBody.append(h('nav', { 'aria-label': 'Document outline' }, renderList(documentBookmark?.items || outline)));
   }
   sbAnnots() {
     let count = 0;
@@ -2358,13 +2466,14 @@ class PdfApp {
         const label = { highlight: 'Highlight', underline: 'Underline', strike: 'Strikethrough', ink: 'Drawing', rect: 'Rectangle', ellipse: 'Ellipse', line: 'Line', arrow: 'Arrow', text: 'Text', image: 'Image', note: 'Comment', whiteout: 'Whiteout', 'graphic-object': 'Graphic' }[a.type];
         const item = h('div', { class: 'list-item', style: `--c:${a.color || '#999'}` },
           h('div', { class: 'meta' }, h('span', {}, label), h('span', { class: 'meta-r' }, h('span', {}, a.created ? new Date(a.created).toLocaleDateString() : ''),
-            h('button', { class: 'ib del', title: 'Delete', html: icon('trash'), onclick: (e) => { e.stopPropagation(); this.tools.remove(p.key, a.id); } }))),
+            this.minimalReader ? null : h('button', { class: 'ib del', title: 'Delete', html: icon('trash'), onclick: (e) => { e.stopPropagation(); this.tools.remove(p.key, a.id); } }))),
           a.text ? h('div', { class: a.type === 'note' ? 'note' : 'quote' }, a.text) : null);
         if (this.tools.selected?.id === a.id) item.style.borderColor = 'var(--acc)';
         item.onclick = () => {
           this.goTo(i, false);
           const pv = this.views.get(p.key); const b = bbox(a);
           this.scrollEl.scrollTop = pv.outer.offsetTop + b.y * this.scale - 120;
+          if (this.minimalReader) return;
           const sel = () => { this.tools.select(p.key, a.id); if (a.type === 'note') this.tools.openNote(pv, a); };
           pv.annotLayer ? sel() : this.renderPage(pv, { immediate: true }).then(sel);
         };
@@ -2383,16 +2492,30 @@ class PdfApp {
     downloadBlob(new Blob([md], { type: 'text/markdown' }), this.ctx.name.replace(/\.pdf$/i, '') + '-notes.md');
   }
   sbSearch() {
-    const inp = h('input', { class: 'inp', id: 'pdf-search', placeholder: 'Search in document…', value: this.search.q });
-    inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); inp.value === this.search.q && this.search.results.length ? this.gotoResult(this.search.cur + (e.shiftKey ? -1 : 1)) : this.runSearch(inp.value); } e.stopPropagation(); };
-    const count = h('span', { class: 'hint', id: 'pdf-search-count' }, this.search.results.length ? `${this.search.cur + 1} / ${this.search.results.length}` : '');
-    this.sbBody.append(h('div', { class: 'search-box' }, inp, ib('up', 'Previous (Shift+Enter)', () => this.gotoResult(this.search.cur - 1)), ib('down', 'Next (Enter)', () => this.gotoResult(this.search.cur + 1))), count);
-    const res = h('div', { id: 'pdf-search-res' }); this.sbBody.append(res);
+    const bar = findBar({
+      id: 'pdf-search',
+      value: this.search.q,
+      onClear: () => this.runSearch(''),
+      onSubmit: (query, shift) => {
+        query = query.trim();
+        if (!query) this.runSearch('');
+        else if (query !== this.search.q) this.runSearch(query);
+        else if (!this.search.pending) this.gotoResult(this.search.cur + (shift ? -1 : 1));
+      },
+      onPrev: () => this.gotoResult(this.search.cur - 1),
+      onNext: () => this.gotoResult(this.search.cur + 1),
+    });
+    const count = h('span', { class: 'hint find-count', id: 'pdf-search-count' }, this.search.results.length && this.search.cur >= 0 ? `${this.search.cur + 1} / ${this.search.results.length}` : '');
+    this.sbBody.append(h('div', { class: 'find-pin' }, bar, count));
+    paintFindSteps(this.sbBody, this.search.cur, this.search.results.length);
+    const res = h('div', { id: 'pdf-search-res', class: 'find-list' }); this.sbBody.append(res);
+    if (this.search.pending) { res.append(h('div', { class: 'sb-empty' }, 'Searching…')); return; }
     if (this.search.q && !this.search.results.length) res.innerHTML = '<div class="sb-empty">No matches.</div>';
     this.search.results.slice(0, 500).forEach((r, i) => {
       const q = this.search.q.length;
-      res.append(h('div', { class: 'search-res', onclick: () => this.gotoResult(i), html: `<div class="meta">Page ${r.page + 1}</div>…${esc(r.snippet.slice(0, r.at))}<mark>${esc(r.snippet.slice(r.at, r.at + q))}</mark>${esc(r.snippet.slice(r.at + q))}…` }));
+      res.append(h('div', { class: 'search-res' + (i === this.search.cur ? ' on' : ''), onclick: () => this.gotoResult(i), html: `<div class="meta">Page ${r.page + 1}</div>…${esc(r.snippet.slice(0, r.at))}<mark>${esc(r.snippet.slice(r.at, r.at + q))}</mark>${esc(r.snippet.slice(r.at + q))}…` }));
     });
+    if (this.search.cur >= 0) revealFindResult(this.sbBody, this.search.cur);
   }
 
   watchPixelRatio() {
@@ -2412,6 +2535,10 @@ class PdfApp {
     });
   }
   async destroy() {
+    this.destroyed = true;
+    this.readRequest = null;
+    this.toolbarTransition?.skipTransition();
+    if (this.minimalReader) this.setMinimalReader(false);
     const chromeBtn = $('#btn-chrome'); if (chromeBtn) chromeBtn.hidden = false;
     clearTimeout(this.dt);
     clearTimeout(this.pinchTimer);

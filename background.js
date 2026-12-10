@@ -17,10 +17,10 @@ function createMenus() {
     chrome.contextMenus.create({
       id: 'ink-open-link', title: 'Open with kodabra Reader', contexts: ['link'],
       targetUrlPatterns: ['*://*/*.pdf*', '*://*/*.epub*', '*://*/*.mobi*', '*://*/*.fb2*', '*://*/*.txt*',
-        '*://*/*.cbz*', '*://*/*.cbr*', 'file:///*'],
+        '*://*/*.md*', '*://*/*.markdown*', '*://*/*.cbz*', '*://*/*.cbr*', 'file:///*'],
     });
     chrome.contextMenus.create({ id: 'ink-open-page', title: 'Open this document in kodabra', contexts: ['page'],
-      documentUrlPatterns: ['*://*/*.pdf*', 'file:///*.pdf*', '*://*/*.epub*', 'file:///*.epub*'] });
+      documentUrlPatterns: ['*://*/*.pdf*', 'file:///*.pdf*', '*://*/*.epub*', 'file:///*.epub*', '*://*/*.md*', 'file:///*.md*', '*://*/*.markdown*', 'file:///*.markdown*', 'file:///*.txt*'] });
   });
 }
 
@@ -71,6 +71,8 @@ chrome.commands.onCommand.addListener((cmd) => {
 // drawn over the PDF instead (content/pdf-host.js). Other formats still open in a tab.
 const RULE_ID = 1001;
 const pdfUrl = (url) => /^https?:\/\/.+\.pdf(\?|#|$)/i.test(url || '') || /^file:\/\/.+\.pdf(\?|#|$)/i.test(url || '');
+const inPlaceFileUrl = (url) => pdfUrl(url) || /^file:\/\/.+\.txt(\?|#|$)/i.test(url || '');
+const localReaderFileUrl = (url) => /^file:\/\/.+\.(?:epub|mobi|fb2|cbz|cbr|md|markdown|mdown|mkd|mkdn)(\?|#|$)/i.test(url || '');
 const normPdf = (url) => {
   try {
     const u = new URL(url);
@@ -81,20 +83,45 @@ const normPdf = (url) => {
   }
 };
 
+let autoOpenLocal = true;
+getSettings().then((s) => { autoOpenLocal = s?.autoOpenPdf !== false; }).catch(() => {});
+chrome.storage?.onChanged?.addListener((changes) => {
+  if (changes?.settings?.newValue) autoOpenLocal = changes.settings.newValue.autoOpenPdf !== false;
+});
+
+const recentLocalOpens = new Map();
+function pruneRecentLocalOpens(now = Date.now()) {
+  for (const [k, ts] of recentLocalOpens) {
+    if (now - ts > 3000) recentLocalOpens.delete(k);
+  }
+}
+function markLocalOpen(url) {
+  const key = normPdf(url);
+  const now = Date.now();
+  pruneRecentLocalOpens(now);
+  if (recentLocalOpens.has(key)) return false;
+  recentLocalOpens.set(key, now);
+  return true;
+}
+function hasRecentLocalOpen(url) {
+  pruneRecentLocalOpens();
+  return recentLocalOpens.has(normPdf(url));
+}
+
 async function updatePdfRule() {
   try { await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds: [RULE_ID] }); }
   catch (e) { console.warn('PDF rule update failed', e); }
 }
 
 async function openPdfInPlace(url) {
-  if (!pdfUrl(url)) return false;
+  if (!inPlaceFileUrl(url)) return false;
   await chrome.storage.session.set({ kodabraForceUrl: url });
   await chrome.tabs.create({ url });
   return true;
 }
 
 async function openPageInPlace(tab, url) {
-  if (pdfUrl(url) && tab?.id && !url.startsWith('chrome-extension:')) {
+  if (inPlaceFileUrl(url) && tab?.id && !url.startsWith('chrome-extension:')) {
     try {
       await chrome.tabs.sendMessage(tab.id, { type: 'kodabra:showReader' });
       return;
@@ -103,12 +130,101 @@ async function openPageInPlace(tab, url) {
   return chrome.tabs.update(tab.id, { url: viewerUrl(url) });
 }
 
-// Local documents other than PDF (requires "Allow access to file URLs")
+// Windows shell trampoline: always open Kodabra Reader on file:///.../KodabraReader/open.html
+// or the local loopback handoff URLs (http://127.0.0.1:<port>/kodabra-open/<token>/...).
+const recentTrampolines = new Map();
+function markTrampoline(tabId, url) {
+  const key = tabId + '|' + url;
+  const now = Date.now();
+  for (const [k, ts] of recentTrampolines) {
+    if (now - ts > 3000) recentTrampolines.delete(k);
+  }
+  if (recentTrampolines.has(key)) return false;
+  recentTrampolines.set(key, now);
+  return true;
+}
+
+async function handleTrampolineTab(tabId, url) {
+  if (tabId == null || !url) return false;
+  const s = String(url);
+  const localHandoff = s.match(/^http:\/\/127\.0\.0\.1:\d+\/kodabra-open\/[0-9a-f]+\/(home|\d+)(?:\?([^#]+))?(?:#.*)?$/i);
+  if (localHandoff) {
+    if (localHandoff[1].toLowerCase() === 'home') {
+      if (!markTrampoline(tabId, s)) return true;
+      await chrome.tabs.update(tabId, { url: viewerUrl('') });
+      return true;
+    }
+    if (localHandoff[2]) {
+      try {
+        const sp = new URLSearchParams(localHandoff[2]);
+        const src = sp.get('src');
+        if (src && inPlaceFileUrl(src)) {
+          const allowed = await chrome.extension.isAllowedFileSchemeAccess().catch(() => false);
+          if (allowed) {
+            if (!markTrampoline(tabId, s)) return true;
+            await chrome.storage.session.set({ kodabraForceUrl: src });
+            await chrome.tabs.update(tabId, { url: src });
+            return true;
+          }
+        }
+        const file = sp.get('file');
+        if (file) {
+          if (!markTrampoline(tabId, s)) return true;
+          const next = chrome.runtime.getURL('viewer/viewer.html') +
+            '?file=' + encodeURIComponent(file) +
+            (src ? '&src=' + encodeURIComponent(src) : '');
+          await chrome.tabs.update(tabId, { url: next });
+          return true;
+        }
+      } catch { /* fall through to HTML redirect */ }
+    }
+    return false;
+  }
+  const m = s.match(/^file:\/\/\/.*\/KodabraReader\/open\.html(?:\?file=([^#]+))?(?:#.*)?$/i);
+  if (!m) return false;
+  if (!markTrampoline(tabId, s)) return true;
+  let target = viewerUrl('');
+  if (m[1]) {
+    try { target = viewerUrl(decodeURIComponent(m[1])); }
+    catch { target = viewerUrl(m[1]); }
+  }
+  await chrome.tabs.update(tabId, { url: target });
+  return true;
+}
+
+chrome.tabs.onCreated.addListener((tab) => {
+  handleTrampolineTab(tab?.id, tab?.pendingUrl || tab?.url).catch(() => {});
+});
+
+// Intercept pasted/navigated file:// eBooks & Markdown before Chromium turns them into downloads
+chrome.webNavigation?.onBeforeNavigate?.addListener((details) => {
+  if (details.frameId !== 0 || !autoOpenLocal || !localReaderFileUrl(details.url)) return;
+  if (!markLocalOpen(details.url)) return;
+  chrome.tabs.update(details.tabId, { url: viewerUrl(details.url) }).catch(() => {});
+}, { url: [{ schemes: ['file'] }] });
+
+// Safety net: if Chromium already started downloading a pasted file:// eBook/Markdown, cancel & open it
+chrome.downloads?.onCreated?.addListener((item) => {
+  const rawUrl = item?.finalUrl || item?.url || '';
+  if (!autoOpenLocal || !/^file:/i.test(rawUrl) || !localReaderFileUrl(rawUrl)) return;
+  Promise.resolve(chrome.downloads.cancel(item.id)).catch(() => {}).finally(() => {
+    Promise.resolve(chrome.downloads.erase({ id: item.id })).catch(() => {});
+  });
+  if (markLocalOpen(rawUrl)) {
+    chrome.tabs.create({ url: viewerUrl(rawUrl) }).catch(() => {});
+  }
+});
+
+// Local binary & Markdown formats other than PDF/TXT (requires "Allow access to file URLs")
 chrome.tabs.onUpdated.addListener(async (tabId, change) => {
-  if (!change.url || !/^file:\/\/.*\.(epub|mobi|fb2|cbz|cbr)$/i.test(change.url)) return;
+  if (!change.url) return;
+  if (await handleTrampolineTab(tabId, change.url).catch(() => false)) return;
+  if (!localReaderFileUrl(change.url)) return;
   const s = await getSettings();
-  if (!s.autoOpenPdf) return;
-  chrome.tabs.update(tabId, { url: viewerUrl(change.url) });
+  autoOpenLocal = s?.autoOpenPdf !== false;
+  if (!autoOpenLocal) return;
+  if (!markLocalOpen(change.url)) return;
+  chrome.tabs.update(tabId, { url: viewerUrl(change.url) }).catch(() => {});
 });
 
 /* ---------------- Text to speech ---------------- */
@@ -273,6 +389,29 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         case 'ink:voices': return reply({ ok: true, data: await chrome.tts.getVoices() });
         case 'ink:settings': return reply({ ok: true, data: s });
         case 'ink:openViewer': await chrome.tabs.create({ url: viewerUrl(msg.file) }); return reply({ ok: true });
+        case 'kodabra:leavePdfHost': {
+          const url = new URL(viewerUrl());
+          const senderUrl = new URL(sender.url);
+          if (sender.id !== chrome.runtime.id || sender.frameId <= 0 || sender.tab?.id == null ||
+              senderUrl.protocol !== url.protocol || senderUrl.host !== url.host || senderUrl.pathname !== url.pathname) {
+            return reply({ ok: false, error: 'Expected the embedded reader' });
+          }
+          if (msg.id) url.searchParams.set('id', msg.id);
+          await chrome.tabs.update(sender.tab.id, { url: url.href });
+          return reply({ ok: true });
+        }
+        case 'kodabra:openInPlace': {
+          // A library document that has a real address: reopen it there, so the address bar shows the file path / URL.
+          const own = new URL(viewerUrl());
+          const senderUrl = new URL(sender.url);
+          if (sender.id !== chrome.runtime.id || sender.tab?.id == null || !inPlaceFileUrl(msg.url) ||
+              senderUrl.protocol !== own.protocol || senderUrl.host !== own.host || senderUrl.pathname !== own.pathname) {
+            return reply({ ok: false, error: 'Cannot open this file in place' });
+          }
+          await chrome.storage.session.set({ kodabraForceUrl: msg.url });
+          await chrome.tabs.update(sender.tab.id, { url: msg.url });
+          return reply({ ok: true });
+        }
         case 'shield:warm': warmShield(); return reply({ ok: true });
         case 'shield:cosmetics': return reply({ ok: true, css: await cosmeticCss(msg.url) });
         case 'shield:generic': return reply({ ok: true, css: await genericCss(msg.url, msg.classes, msg.ids) });
