@@ -186,7 +186,7 @@ $manifestPath = Join-Path $buildDir "kodabra_app.manifest"
 $manifestContent = @"
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0" xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">
-  <assemblyIdentity version="1.0.0.0" processorArchitecture="amd64" name="mthlpbs.KodabraReader" type="win32"/>
+  <assemblyIdentity version="1.0.0.0" processorArchitecture="amd64" name="MHLLabs.KodabraReader" type="win32"/>
   <description>Kodabra Reader</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
@@ -228,7 +228,7 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "CompanyName", "mthlpbs"
+            VALUE "CompanyName", "MHL Labs"
             VALUE "FileDescription", "Kodabra Reader"
             VALUE "FileVersion", "1.0.0.0"
             VALUE "InternalName", "kodabra-open.exe"
@@ -282,9 +282,81 @@ try {
 $builtOpen = Join-Path $openDir "target\release\kodabra-open.exe"
 Copy-Item -Force $builtOpen (Join-Path $buildDir "kodabra-open.exe")
 
+function Sign-KodabraBinary {
+  param([string]$TargetPath)
+  $pfx = $env:KODABRA_SIGN_PFX
+  $thumb = $env:KODABRA_SIGN_THUMBPRINT
+  if ([string]::IsNullOrWhiteSpace($pfx) -and [string]::IsNullOrWhiteSpace($thumb)) {
+    return
+  }
+  $signtool = Get-Command "signtool.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
+  if (-not $signtool) {
+    $kitsRoot = "${env:ProgramFiles(x86)}\Windows Kits\10\bin"
+    if (Test-Path $kitsRoot) {
+      $signtool = Get-ChildItem -Path $kitsRoot -Filter "signtool.exe" -Recurse -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -match '\\x64\\' } |
+        Sort-Object FullName -Descending |
+        Select-Object -First 1 -ExpandProperty FullName
+    }
+  }
+  if (-not $signtool) {
+    throw "KODABRA_SIGN_* is set, but signtool.exe was not found."
+  }
+  $argsList = @("sign", "/fd", "SHA256", "/tr", "http://timestamp.digicert.com", "/td", "SHA256")
+  if (-not [string]::IsNullOrWhiteSpace($pfx)) {
+    $argsList += @("/f", $pfx)
+    if (-not [string]::IsNullOrWhiteSpace($env:KODABRA_SIGN_PASSWORD)) {
+      $argsList += @("/p", $env:KODABRA_SIGN_PASSWORD)
+    }
+  } else {
+    $argsList += @("/sha1", $thumb)
+  }
+  $argsList += $TargetPath
+  & $signtool @argsList
+  if ($LASTEXITCODE -ne 0) {
+    throw "signtool failed for $TargetPath"
+  }
+}
+
+Sign-KodabraBinary (Join-Path $buildDir "kodabra-open.exe")
+
 # 6. Compile kodabra-thumb.dll & test_thumb.exe (/MT static CRT)
 $objDir = Join-Path $buildDir "obj"
 New-Item -ItemType Directory -Force -Path $objDir | Out-Null
+
+$thumbRc = Join-Path $buildDir "kodabra_thumb.rc"
+$thumbRcContent = @"
+#include <winver.h>
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 1,0,0,0
+ PRODUCTVERSION 1,0,0,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS 0x40004L
+ FILETYPE 0x2L
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "MHL Labs"
+            VALUE "FileDescription", "Kodabra Reader Thumbnail Provider"
+            VALUE "FileVersion", "1.0.0.0"
+            VALUE "InternalName", "kodabra-thumb.dll"
+            VALUE "OriginalFilename", "kodabra-thumb.dll"
+            VALUE "ProductName", "Kodabra Reader"
+            VALUE "ProductVersion", "1.0.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
+"@
+[System.IO.File]::WriteAllText($thumbRc, $thumbRcContent, [System.Text.Encoding]::ASCII)
 
 $thumbLibs   = "ole32.lib oleaut32.lib windowscodecs.lib gdi32.lib shlwapi.lib runtimeobject.lib"
 $thumbCflags = "/nologo /utf-8 /std:c++20 /O2 /MT /EHsc /W3 /DUNICODE /D_UNICODE /DNOMINMAX /Fobuild\obj\"
@@ -293,7 +365,9 @@ $batContent = @"
 @echo off
 call "$vcvars" >nul
 if errorlevel 1 exit /b 1
-cl $thumbCflags /LD kodabra-thumb\thumb_render.cpp kodabra-thumb\dllmain.cpp /Febuild\kodabra-thumb.dll /link /DEF:kodabra-thumb\kodabra_thumb.def $thumbLibs
+rc.exe /nologo /i build /fo build\kodabra_thumb.res build\kodabra_thumb.rc
+if errorlevel 1 exit /b 1
+cl $thumbCflags /LD kodabra-thumb\thumb_render.cpp kodabra-thumb\dllmain.cpp build\kodabra_thumb.res /Febuild\kodabra-thumb.dll /link /DEF:kodabra-thumb\kodabra_thumb.def $thumbLibs
 if errorlevel 1 exit /b 1
 cl $thumbCflags kodabra-thumb\thumb_render.cpp kodabra-thumb\test_thumb.cpp /Febuild\test_thumb.exe /link $thumbLibs
 if errorlevel 1 exit /b 1
@@ -312,6 +386,8 @@ try {
 $outTest = Join-Path $buildDir "test_thumb.exe"
 & $outTest
 if ($LASTEXITCODE -ne 0) { throw "test_thumb.exe failed" }
+
+Sign-KodabraBinary (Join-Path $buildDir "kodabra-thumb.dll")
 
 # 7. Pack Deflate payload.zip + bundle into standalone KodabraReader-Setup.exe (/MT static CRT + Fluent GUI + RT_MANIFEST)
 $stageDir   = Join-Path $buildDir "payload_stage"
@@ -349,7 +425,7 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "CompanyName", "mthlpbs"
+            VALUE "CompanyName", "MHL Labs"
             VALUE "FileDescription", "Kodabra Reader Setup"
             VALUE "FileVersion", "1.0.0.0"
             VALUE "InternalName", "KodabraReader-Setup.exe"
@@ -369,7 +445,7 @@ END
 $setupObj = Join-Path $buildDir "obj_setup"
 New-Item -ItemType Directory -Force -Path $setupObj | Out-Null
 
-$setupLibs   = "user32.lib gdi32.lib gdiplus.lib dwmapi.lib ole32.lib shell32.lib shlwapi.lib advapi32.lib"
+$setupLibs   = "user32.lib gdi32.lib gdiplus.lib dwmapi.lib ole32.lib uuid.lib shell32.lib shlwapi.lib advapi32.lib"
 $setupCflags = "/nologo /utf-8 /std:c++20 /O2 /MT /EHsc /W3 /Ikodabra-thumb /DUNICODE /D_UNICODE /DNOMINMAX /Fobuild\obj_setup\"
 $setupBat    = Join-Path $buildDir "run_setup_msvc.cmd"
 $setupBatContent = @"
@@ -402,6 +478,8 @@ try {
 } finally {
   Pop-Location
 }
+
+Sign-KodabraBinary (Join-Path $distDir "KodabraReader-Setup.exe")
 
 Write-Host ""
 Write-Host "Build succeeded:"

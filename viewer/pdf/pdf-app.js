@@ -8,6 +8,7 @@ import { findTables, tableBorderAt, tableMarkdown } from './pdf-table.js';
 import { imageCanvas, imageCopyMenu } from './pdf-image-copy.js';
 import { PdfReferences } from './pdf-references.js';
 import { openWebPage, linksOpenInSheet, rememberLinksInSheet, hyperlinkMenuItem } from '../web-search.js';
+import { renderTocTree } from '../toc-tree.js';
 
 const VECTOR_TOOLS = new Set(['select', 'edittext']);
 
@@ -2442,19 +2443,18 @@ class PdfApp {
     const documentBookmark = outline.length === 1 && root.items?.length && !root.url &&
       (rootTitle === title || (prefix && prefix !== rootTitle && title.startsWith(prefix))) ? root : null;
 
-    const renderList = (items, level = 0) => h('ul', { class: 'pdf-outline-list', role: 'list' }, items.map(it => {
-      const jump = () => {
-        if (!it.url) { this.goToDest(0, it.dest); return; }
-        if (linksOpenInSheet() && /^https?:\/\//i.test(it.url)) { openWebPage(it.url, it.url); return; }
-        globalThis.open(it.url, '_blank', 'noopener');
-      };
-      const button = h('button', {
-        type: 'button', class: 'toc-item', dir: 'auto',
-        style: `--toc-level:${level};${it.bold ? 'font-weight:650' : ''}`, onclick: jump,
-      }, it.title);
-      return h('li', {}, button, it.items?.length ? renderList(it.items, level + 1) : null);
+    const jumpItem = (it) => {
+      if (!it.url) { this.goToDest(0, it.dest); return; }
+      if (linksOpenInSheet() && /^https?:\/\//i.test(it.url)) { openWebPage(it.url, it.url); return; }
+      globalThis.open(it.url, '_blank', 'noopener');
+    };
+    this.sbBody.append(renderTocTree(documentBookmark?.items || outline, {
+      ariaLabel: 'Document outline',
+      getChildren: (it) => it.items,
+      getTitle: (it) => it.title,
+      isBold: (it) => Boolean(it.bold),
+      onSelect: jumpItem,
     }));
-    this.sbBody.append(h('nav', { 'aria-label': 'Document outline' }, renderList(documentBookmark?.items || outline)));
   }
   sbAnnots() {
     let count = 0;

@@ -15,7 +15,7 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "CompanyName", "mthlpbs"
+            VALUE "CompanyName", "MHL Labs"
             VALUE "FileDescription", "Kodabra Reader"
             VALUE "FileVersion", "1.0.0.0"
             VALUE "InternalName", "kodabra-open.exe"

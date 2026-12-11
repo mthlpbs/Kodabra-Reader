@@ -3,178 +3,838 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Settings</title>
+<title>Kodabra Reader — Settings</title>
 <style>
-  :root{color-scheme:light;--bg:#f4f5f7;--bar:#f4f5f7;--fg:#1c1c1e;--mut:#6c6c72;--line:rgba(0,0,0,.1);--soft:rgba(0,0,0,.05);--acc:#007aff;--acc-soft:rgba(0,122,255,.14);--field:#fff;--danger:#d12b3a}
-  [data-theme=sepia]{color-scheme:light;--bg:#ece2cd;--bar:#ece2cd;--fg:#3b3127;--mut:#7d6e5c;--line:rgba(80,60,30,.13);--soft:rgba(120,95,60,.12);--acc:#b06d1f;--acc-soft:rgba(176,109,31,.15);--field:#faf3e4}
-  [data-theme=parchment]{color-scheme:light;--bg:#ebe3d5;--bar:#ebe3d5;--fg:#26211a;--mut:#6b6154;--line:rgba(94,78,54,.18);--soft:rgba(118,96,64,.12);--acc:#8f6219;--acc-soft:rgba(143,98,25,.15);--field:#f6efe0}
-  [data-theme=dark]{color-scheme:dark;--bg:#2b2b2b;--bar:#383838;--fg:#f0f0f0;--mut:#a8a8a8;--line:rgba(255,255,255,.1);--soft:rgba(255,255,255,.08);--acc:#3b9eff;--acc-soft:rgba(59,158,255,.2);--field:#222222}
-  [data-theme=black]{color-scheme:dark;--bg:#000;--bar:#000;--fg:#ececf0;--mut:#8e8e96;--line:rgba(255,255,255,.12);--soft:rgba(255,255,255,.06);--acc:#0a84ff;--acc-soft:rgba(10,132,255,.22);--field:#161618}
+  :root{
+    color-scheme:light;
+    --bg:#eef0f4;
+    --bar:rgba(248,249,252,.78);
+    --surface:rgba(255,255,255,.86);
+    --surface-2:rgba(244,245,248,.9);
+    --thumb:#ffffff;
+    --fg:#1d1d1f;
+    --mut:#6e6e73;
+    --line:rgba(0,0,0,.085);
+    --soft:rgba(118,118,128,.12);
+    --acc:#007aff;
+    --acc-soft:rgba(0,122,255,.14);
+    --field:rgba(255,255,255,.92);
+    --ok:#28cd41;
+    --ok-soft:rgba(40,205,65,.14);
+    --warn:#b7791f;
+    --warn-soft:rgba(183,121,31,.14);
+    --danger:#ff3b30;
+    --glass-edge:inset 0 .5px 0 rgba(255,255,255,.85);
+    --card-shadow:0 .5px 1.5px rgba(0,0,0,.06),0 4px 14px rgba(0,0,0,.035),0 0 0 .5px rgba(0,0,0,.04);
+    --thumb-shadow:0 1px 3px rgba(0,0,0,.14),0 .5px 1px rgba(0,0,0,.08),0 0 0 .5px rgba(0,0,0,.04);
+    --ctrl-shadow:0 .5px 1px rgba(0,0,0,.08),inset 0 .5px 0 rgba(255,255,255,.7);
+    --chevron:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%236e6e73' stroke-width='2.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  }
+  [data-theme=sepia]{
+    color-scheme:light;
+    --bg:#ebe0cb;
+    --bar:rgba(243,234,216,.84);
+    --surface:rgba(251,245,233,.88);
+    --surface-2:rgba(241,231,212,.9);
+    --thumb:#fdf8ee;
+    --fg:#3b3127;
+    --mut:#786855;
+    --line:rgba(80,60,30,.12);
+    --soft:rgba(120,95,60,.11);
+    --acc:#b06d1f;
+    --acc-soft:rgba(176,109,31,.16);
+    --field:rgba(255,250,241,.92);
+    --ok:#27794a;
+    --ok-soft:rgba(39,121,74,.14);
+    --warn:#9c6117;
+    --warn-soft:rgba(156,97,23,.15);
+    --glass-edge:inset 0 .5px 0 rgba(255,252,244,.78);
+    --chevron:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23786855' stroke-width='2.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  }
+  [data-theme=parchment]{
+    color-scheme:light;
+    --bg:#ebe3d5;
+    --bar:rgba(240,232,218,.84);
+    --surface:rgba(248,242,229,.88);
+    --surface-2:rgba(238,230,213,.9);
+    --thumb:#fbf7ee;
+    --fg:#26211a;
+    --mut:#6b6154;
+    --line:rgba(94,78,54,.15);
+    --soft:rgba(118,96,64,.11);
+    --acc:#8f6219;
+    --acc-soft:rgba(143,98,25,.16);
+    --field:rgba(252,248,239,.94);
+    --ok:#2b7548;
+    --ok-soft:rgba(43,117,72,.14);
+    --warn:#8f6219;
+    --warn-soft:rgba(143,98,25,.16);
+    --glass-edge:inset 0 .5px 0 rgba(255,251,242,.75);
+    --chevron:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%236b6154' stroke-width='2.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  }
+  [data-theme=dark]{
+    color-scheme:dark;
+    --bg:#242426;
+    --bar:rgba(44,44,46,.82);
+    --surface:rgba(46,46,49,.88);
+    --surface-2:rgba(36,36,38,.92);
+    --thumb:rgba(255,255,255,.15);
+    --fg:#f5f5f7;
+    --mut:#98989f;
+    --line:rgba(255,255,255,.1);
+    --soft:rgba(255,255,255,.08);
+    --acc:#0a84ff;
+    --acc-soft:rgba(10,132,255,.22);
+    --field:rgba(30,30,32,.92);
+    --ok:#30d158;
+    --ok-soft:rgba(48,209,88,.16);
+    --warn:#ff9f0a;
+    --warn-soft:rgba(255,159,10,.16);
+    --danger:#ff453a;
+    --glass-edge:inset 0 .5px 0 rgba(255,255,255,.09);
+    --card-shadow:0 1px 3px rgba(0,0,0,.3),0 0 0 .5px rgba(255,255,255,.06);
+    --thumb-shadow:0 1px 3px rgba(0,0,0,.38),inset 0 .5px 0 rgba(255,255,255,.14);
+    --ctrl-shadow:0 .5px 1px rgba(0,0,0,.32),inset 0 .5px 0 rgba(255,255,255,.08);
+    --chevron:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23a6a6ad' stroke-width='2.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  }
+  [data-theme=black]{
+    color-scheme:dark;
+    --bg:#000000;
+    --bar:rgba(16,16,18,.88);
+    --surface:rgba(22,22,24,.94);
+    --surface-2:rgba(12,12,14,.95);
+    --thumb:rgba(255,255,255,.16);
+    --fg:#f2f2f7;
+    --mut:#8e8e93;
+    --line:rgba(255,255,255,.11);
+    --soft:rgba(255,255,255,.08);
+    --acc:#0a84ff;
+    --acc-soft:rgba(10,132,255,.24);
+    --field:rgba(26,26,28,.95);
+    --ok:#30d158;
+    --ok-soft:rgba(48,209,88,.18);
+    --warn:#ff9f0a;
+    --warn-soft:rgba(255,159,10,.18);
+    --danger:#ff453a;
+    --glass-edge:inset 0 .5px 0 rgba(255,255,255,.07);
+    --card-shadow:0 0 0 .5px rgba(255,255,255,.08);
+    --thumb-shadow:0 1px 2px rgba(0,0,0,.5),inset 0 .5px 0 rgba(255,255,255,.12);
+    --ctrl-shadow:inset 0 .5px 0 rgba(255,255,255,.07);
+    --chevron:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2398989f' stroke-width='2.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  }
+
   *{box-sizing:border-box}
+  [hidden]{display:none!important}
   html{color-scheme:inherit}
-  body{margin:0;width:360px;background:var(--bg);color:var(--fg);font:13px/1.4 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
-  [data-theme=parchment] body{background-color:#ebe3d5;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.24 0 0 0 0 0.19 0 0 0 0 0.12 0 0 0 0.06 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");background-size:160px 160px}
+  body{
+    margin:0;
+    width:404px;
+    max-height:600px;
+    overflow-y:auto;
+    background:var(--bg);
+    color:var(--fg);
+    font:13px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+    -webkit-font-smoothing:antialiased;
+    transition:background-color .22s ease,color .22s ease;
+  }
+  [data-theme=parchment] body{
+    background-color:#ebe3d5;
+    background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.24 0 0 0 0 0.19 0 0 0 0 0.12 0 0 0 0.06 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+    background-size:160px 160px;
+  }
+  ::-webkit-scrollbar{width:8px;height:8px}
+  ::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--mut) 32%,transparent);border-radius:99px;border:2px solid transparent;background-clip:content-box}
+  ::-webkit-scrollbar-thumb:hover{background-color:color-mix(in srgb,var(--mut) 56%,transparent)}
   :focus-visible{outline:2px solid var(--acc);outline-offset:2px}
-  header{position:sticky;top:0;z-index:1;display:flex;align-items:center;gap:10px;padding:10px 12px;background:var(--bar);border-bottom:1px solid var(--line)}
-  header:focus-within{transform:none}
-  .logo{width:28px;height:28px;flex:none;display:grid;overflow:hidden}
+
+  /* macOS vibrancy header */
+  header{
+    position:sticky;
+    top:0;
+    z-index:5;
+    display:flex;
+    align-items:center;
+    gap:10px;
+    padding:12px 15px;
+    background:var(--bar);
+    -webkit-backdrop-filter:blur(24px) saturate(180%);
+    backdrop-filter:blur(24px) saturate(180%);
+    box-shadow:var(--glass-edge);
+    border-bottom:.5px solid var(--line);
+  }
+  .logo{width:30px;height:30px;flex:none;display:grid;place-items:center;border-radius:8px;overflow:hidden}
   .logo img{width:28px;height:28px;object-fit:contain;display:block;grid-area:1/1}
   .logo .logo-glyph{transform:scale(1.75)}
   .logo .logo-mark{display:none}
   [data-theme=dark] .logo .logo-glyph,[data-theme=black] .logo .logo-glyph{display:none}
   [data-theme=dark] .logo .logo-mark,[data-theme=black] .logo .logo-mark{display:block}
   .brand{min-width:0;flex:1}
-  h1{margin:0;font-size:15px;font-weight:650;letter-spacing:-.02em}
-  .brand p{margin:0;color:var(--mut);font-size:12px}
+  h1{margin:0;font-size:14.5px;font-weight:650;letter-spacing:-.015em;line-height:1.2}
+  .brand p{margin:1px 0 0;color:var(--mut);font-size:11.5px;line-height:1.2}
   .go{display:flex;gap:6px;flex:none}
-  .go button{display:flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--field);color:var(--fg);border-radius:8px;padding:6px 8px;font:600 12px inherit;cursor:pointer}
-  .go button:hover{border-color:var(--acc);background:var(--acc-soft)}
-  .go svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
-  fieldset{border:0;margin:0;padding:14px 14px 12px;min-inline-size:0}
-  fieldset+fieldset{border-top:1px solid var(--line)}
-  legend{padding:0;font-size:13px;font-weight:650}
-  .hint{margin:4px 0 10px;color:var(--mut);font-size:12px;line-height:1.4}
-  .themes{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px}
-  .themes button{display:flex;flex-direction:column;gap:6px;border:1px solid transparent;background:transparent;border-radius:8px;padding:4px 2px;font:inherit;font-size:11px;color:var(--mut);cursor:pointer;text-align:center}
-  .themes button span:last-child{line-height:1.15}
+  .go button{
+    display:inline-flex;
+    align-items:center;
+    gap:5px;
+    border:.5px solid var(--line);
+    background:var(--surface);
+    color:var(--fg);
+    border-radius:8px;
+    padding:5.5px 10px;
+    font:550 12px inherit;
+    box-shadow:var(--ctrl-shadow);
+    cursor:pointer;
+    transition:background .15s,border-color .15s,transform .12s cubic-bezier(.22,1,.36,1);
+  }
+  .go button:hover{background:var(--acc-soft);border-color:color-mix(in srgb,var(--acc) 45%,transparent)}
+  .go button:active{transform:scale(.965)}
+  .go svg{width:13.5px;height:13.5px;stroke:currentColor;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+
+  main{padding:12px 15px 16px}
+
+  /* Sliding macOS segmented tabs */
+  .tabs{
+    position:relative;
+    display:grid;
+    grid-template-columns:repeat(4,minmax(0,1fr));
+    padding:3px;
+    margin:0 0 15px;
+    background:var(--soft);
+    border-radius:10px;
+    box-shadow:inset 0 .5px 1.5px rgba(0,0,0,.08);
+  }
+  .tab-thumb{
+    position:absolute;
+    left:3px;
+    top:3px;
+    bottom:3px;
+    width:calc((100% - 6px) / 4);
+    border-radius:7.5px;
+    background:var(--thumb);
+    box-shadow:var(--thumb-shadow);
+    transform:translateX(calc(var(--tab-i,0) * 100%));
+    transition:transform .26s cubic-bezier(.22,1,.36,1),background-color .2s;
+    pointer-events:none;
+    z-index:0;
+  }
+  .tab{
+    position:relative;
+    z-index:1;
+    display:inline-flex;
+    align-items:center;
+    justify-content:center;
+    gap:5px;
+    border:0;
+    background:transparent;
+    color:var(--mut);
+    border-radius:7.5px;
+    padding:6.5px 4px;
+    font:550 12px inherit;
+    cursor:pointer;
+    white-space:nowrap;
+    transition:color .18s ease,transform .12s cubic-bezier(.22,1,.36,1);
+  }
+  .tab:hover{color:var(--fg)}
+  .tab:active{transform:scale(.97)}
+  .tab.on{color:var(--fg);font-weight:600}
+  .tab svg{width:13.5px;height:13.5px;stroke:currentColor;fill:none;stroke-width:1.85;stroke-linecap:round;stroke-linejoin:round;flex:none;transition:color .18s ease}
+  .tab.on svg{color:var(--acc)}
+
+  /* Smooth tab panel switch */
+  .pane{display:flex;flex-direction:column;gap:14px}
+  .pane.pane-enter{animation:paneIn .22s cubic-bezier(.22,1,.36,1)}
+  @keyframes paneIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+
+  .sec-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin:0 4px 6px}
+  .sec-title{margin:0;font-size:12px;font-weight:600;color:var(--fg);letter-spacing:-.005em}
+  .sec-sub{font-size:11px;color:var(--mut)}
+  .card{
+    background:var(--surface);
+    border:.5px solid var(--line);
+    border-radius:12px;
+    box-shadow:var(--card-shadow),var(--glass-edge);
+    overflow:hidden;
+  }
+  .card-pad{padding:12px 14px}
+  .card-row{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:12px;
+    min-height:46px;
+    padding:9px 14px;
+    transition:background .15s ease;
+  }
+  label.card-row:hover{background:color-mix(in srgb,var(--fg) 2.5%,transparent)}
+  .card-row + .card-row{border-top:.5px solid var(--line)}
+  .card-row .copy{min-width:0;display:flex;flex-direction:column;gap:2px}
+  .card-row .name{font-weight:500;font-size:13px;color:var(--fg)}
+  .card-row .desc{color:var(--mut);font-size:11.5px;line-height:1.35}
+  .hint{margin:0 0 10px;color:var(--mut);font-size:12px;line-height:1.45}
+
+  /* Miniature macOS window theme cards */
+  .themes{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px}
+  .themes button{
+    display:flex;
+    flex-direction:column;
+    align-items:center;
+    gap:5px;
+    border:1.5px solid transparent;
+    background:transparent;
+    border-radius:10px;
+    padding:4px 3px 5px;
+    font:inherit;
+    font-size:11px;
+    font-weight:500;
+    color:var(--mut);
+    cursor:pointer;
+    text-align:center;
+    transition:background .16s ease,border-color .16s ease,color .16s ease,transform .14s cubic-bezier(.22,1,.36,1);
+  }
   .themes button:hover{background:var(--soft);color:var(--fg)}
-  .themes button.on{border-color:var(--acc);background:var(--acc-soft);color:var(--fg);font-weight:650}
-  .swatch{display:block;height:28px;border-radius:4px;box-shadow:inset 0 0 0 1px rgba(0,0,0,.2)}
-  .row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:36px;margin:0 0 8px}
-  .row .copy{min-width:0;display:flex;flex-direction:column;gap:1px}
-  .row .name{font-weight:550}
-  .row .desc{color:var(--mut);font-size:12px}
-  select,input[type=text],input[type=password]{background:var(--field);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:7px 8px;font:12.5px inherit}
-  select{max-width:168px}
-  select:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
-  .rate{display:flex;align-items:center;gap:8px;flex:none}
-  .rate input{width:112px;accent-color:var(--acc)}
-  .rate b{min-width:34px;text-align:right;font-weight:650;font-variant-numeric:tabular-nums}
-  .sw{position:relative;width:36px;height:22px;flex:none}
+  .themes button:active{transform:scale(.96)}
+  .themes button.on{border-color:var(--acc);background:var(--acc-soft);color:var(--fg);font-weight:600}
+  .mini-win{
+    width:100%;
+    height:36px;
+    border-radius:7px;
+    overflow:hidden;
+    border:.5px solid rgba(127,127,127,.28);
+    box-shadow:0 1px 2px rgba(0,0,0,.08);
+    display:flex;
+    flex-direction:column;
+    background:var(--t-bg,#fff);
+  }
+  .mini-bar{
+    height:9px;
+    background:var(--t-bar,#ebedf0);
+    border-bottom:.5px solid rgba(127,127,127,.18);
+    display:flex;
+    align-items:center;
+    gap:2px;
+    padding:0 4px;
+  }
+  .mini-bar s{display:block;width:3px;height:3px;border-radius:50%;background:var(--t-ink,#222);opacity:.28}
+  .mini-page{
+    flex:1;
+    margin:3px 6px 0;
+    border-radius:3px 3px 0 0;
+    background:var(--t-page,#fff);
+    padding:4px 5px;
+    display:flex;
+    flex-direction:column;
+    gap:2.5px;
+    box-shadow:0 0 0 .5px rgba(127,127,127,.14);
+  }
+  .mini-page i{display:block;height:2px;border-radius:2px;background:var(--t-ink,#222);opacity:.44;width:100%}
+  .mini-page i:last-child{width:64%}
+  .card-divider{border-top:.5px solid var(--line);margin-top:11px;padding-top:10px}
+  .row-inline{display:flex;align-items:center;justify-content:space-between;gap:12px;cursor:pointer}
+  .row-inline .copy{min-width:0;display:flex;flex-direction:column;gap:1px}
+  .row-inline .name{font-weight:500;font-size:12.5px}
+  .row-inline .desc{color:var(--mut);font-size:11.5px;line-height:1.35}
+
+  /* Native macOS inputs, selects, sliders & spring switches */
+  select,input[type=text],input[type=password]{
+    background:var(--field);
+    color:var(--fg);
+    border:.5px solid var(--line);
+    border-radius:8px;
+    padding:6.5px 10px;
+    font:12.5px inherit;
+    box-shadow:var(--ctrl-shadow);
+    transition:border-color .15s,box-shadow .15s,background-color .15s;
+  }
+  select{
+    appearance:none;
+    -webkit-appearance:none;
+    max-width:176px;
+    padding-right:26px;
+    background-image:var(--chevron);
+    background-repeat:no-repeat;
+    background-position:right 8px center;
+    background-size:12px 12px;
+    cursor:pointer;
+  }
+  select:hover{border-color:color-mix(in srgb,var(--fg) 22%,transparent)}
+  select:focus-visible,input:focus-visible{
+    outline:none;
+    border-color:var(--acc);
+    box-shadow:0 0 0 3px var(--acc-soft);
+  }
+  .rate{display:flex;align-items:center;gap:9px;flex:none}
+  .rate input[type=range]{
+    -webkit-appearance:none;
+    appearance:none;
+    width:108px;
+    height:4px;
+    border-radius:99px;
+    background:var(--soft);
+    border:0;
+    cursor:pointer;
+    outline:none;
+  }
+  .rate input[type=range]::-webkit-slider-thumb{
+    -webkit-appearance:none;
+    width:16px;
+    height:16px;
+    border-radius:50%;
+    background:#ffffff;
+    border:.5px solid rgba(0,0,0,.12);
+    box-shadow:0 1px 3px rgba(0,0,0,.25),0 0 0 .5px rgba(0,0,0,.04);
+    transition:transform .14s cubic-bezier(.22,1,.36,1);
+  }
+  .rate input[type=range]:hover::-webkit-slider-thumb{transform:scale(1.08)}
+  .rate input[type=range]:active::-webkit-slider-thumb{transform:scale(1.12)}
+  .rate b{min-width:34px;text-align:right;font-weight:600;font-size:12px;font-variant-numeric:tabular-nums;color:var(--fg)}
+
+  .sw{position:relative;width:38px;height:22px;flex:none;cursor:pointer}
   .sw input{opacity:0;width:100%;height:100%;margin:0;position:absolute;inset:0;cursor:pointer}
-  .sw em{position:absolute;inset:0;background:#c8c8ce;border-radius:99px;pointer-events:none;transition:background .15s}
-  .sw em:before{content:"";position:absolute;width:18px;height:18px;left:2px;top:2px;background:#fff;border-radius:50%;transition:transform .15s;box-shadow:0 1px 2px rgba(0,0,0,.28)}
+  .sw em{
+    position:absolute;
+    inset:0;
+    background:color-mix(in srgb,var(--mut) 34%,transparent);
+    border-radius:99px;
+    pointer-events:none;
+    transition:background .2s ease;
+  }
+  .sw em:before{
+    content:"";
+    position:absolute;
+    width:18px;
+    height:18px;
+    left:2px;
+    top:2px;
+    background:#fff;
+    border-radius:50%;
+    box-shadow:0 1px 3px rgba(0,0,0,.28);
+    transition:transform .22s cubic-bezier(.34,1.35,.64,1),width .15s ease;
+  }
+  .sw:active em:before{width:21px}
   .sw input:checked+em{background:var(--acc)}
-  .sw input:checked+em:before{transform:translateX(14px)}
+  .sw input:checked+em:before{transform:translateX(16px)}
+  .sw:active input:checked+em:before{transform:translateX(13px)}
   .sw input:focus-visible+em{outline:2px solid var(--acc);outline-offset:2px}
-  .stack{display:flex;flex-direction:column;gap:6px;margin:0 0 8px}
-  .stack span{font-size:12px;color:var(--mut)}
-  .stack input{width:100%}
+
   .keyrow{display:flex;gap:6px;margin:0 0 8px}
-  .keyrow input{flex:1;min-width:0;font-family:ui-monospace,Consolas,monospace}
-  button.quiet,button.pri,button.danger{border:1px solid var(--line);background:var(--field);color:var(--fg);border-radius:8px;padding:7px 10px;font:600 12px inherit;cursor:pointer}
-  button.pri{background:var(--acc);border-color:transparent;color:#fff}
-  button.danger{background:var(--danger);border-color:transparent;color:#fff}
+  .keyrow input{flex:1;min-width:0;font-family:ui-monospace,"SF Mono",Consolas,monospace;font-size:12px}
+  button.quiet,button.pri,button.danger{
+    border:.5px solid var(--line);
+    background:var(--surface-2);
+    color:var(--fg);
+    border-radius:8px;
+    padding:6.5px 12px;
+    font:550 12px inherit;
+    box-shadow:var(--ctrl-shadow);
+    cursor:pointer;
+    white-space:nowrap;
+    transition:filter .14s,background .14s,transform .12s cubic-bezier(.22,1,.36,1);
+  }
+  button.pri{background:linear-gradient(180deg,color-mix(in srgb,var(--acc) 88%,#fff),var(--acc));border-color:color-mix(in srgb,var(--acc) 85%,#000);color:#fff;box-shadow:0 1px 2px rgba(0,0,0,.18),inset 0 .5px 0 rgba(255,255,255,.32)}
+  button.danger{background:var(--danger);border-color:transparent;color:#fff;box-shadow:0 1px 2px rgba(0,0,0,.18),inset 0 .5px 0 rgba(255,255,255,.25)}
   button.quiet:hover{background:var(--soft)}
-  button:disabled{opacity:.55;cursor:default}
-  .companion-actions{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px}
-  .companion-note{margin:2px 0 0;color:var(--mut);font-size:11.5px;line-height:1.4}
-  .status{min-height:1.2em;margin:0 0 8px;color:var(--mut);font-size:12px}
-  details{margin:2px 0 4px}
-  summary{cursor:pointer;color:var(--acc);font-weight:600;font-size:12px}
+  button.pri:hover,button.danger:hover{filter:brightness(1.06)}
+  button.quiet:active,button.pri:active,button.danger:active{transform:scale(.965)}
+  button:disabled{opacity:.48;cursor:not-allowed;transform:none}
+
+  .status{min-height:1.2em;margin:0;color:var(--mut);font-size:12px;line-height:1.4}
+  .el-controls{margin-top:10px;padding-top:10px;border-top:.5px solid var(--line);display:flex;flex-direction:column;gap:8px}
+  .el-row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+  .el-row .name{font-weight:500;font-size:12.5px}
+
+  details{margin:10px 0 0;border-top:.5px solid var(--line);padding-top:9px}
+  summary{
+    list-style:none;
+    display:flex;
+    align-items:center;
+    gap:6px;
+    cursor:pointer;
+    color:var(--acc);
+    font-weight:550;
+    font-size:12px;
+    user-select:none;
+  }
+  summary::-webkit-details-marker{display:none}
+  summary::before{
+    content:"";
+    width:6px;
+    height:6px;
+    border-right:1.8px solid currentColor;
+    border-bottom:1.8px solid currentColor;
+    transform:rotate(-45deg);
+    transition:transform .2s cubic-bezier(.22,1,.36,1);
+    margin-left:2px;
+  }
+  details[open] summary::before{transform:rotate(45deg) translateY(-1px)}
   summary:focus-visible{outline:2px solid var(--acc);outline-offset:2px;border-radius:4px}
-  .steps{margin:8px 0 0;padding-left:18px;color:var(--mut);font-size:12px;line-height:1.45}
+  .steps{margin:8px 0 2px;padding-left:18px;color:var(--mut);font-size:11.5px;line-height:1.5}
   .steps a{color:var(--acc)}
-  .eng{display:grid;grid-template-columns:16px minmax(0,1fr) auto;align-items:center;gap:8px;min-height:32px}
-  .eng span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .eng .remove{border:0;background:transparent;color:var(--mut);font:600 12px inherit;cursor:pointer;padding:4px 2px}
-  .eng .remove:hover{color:var(--danger)}
-  #engines{margin:0 0 8px}
-  .add{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 8px;align-items:end}
-  .add label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--mut);min-width:0}
+
+  /* Search engine rows */
+  .eng{
+    display:grid;
+    grid-template-columns:16px minmax(0,1fr) auto;
+    align-items:center;
+    gap:10px;
+    padding:9px 14px;
+    cursor:pointer;
+    transition:background .14s ease;
+  }
+  .eng + .eng{border-top:.5px solid var(--line)}
+  .eng:hover{background:color-mix(in srgb,var(--fg) 3%,transparent)}
+  .eng input[type=radio]{margin:0;accent-color:var(--acc);cursor:pointer}
+  .eng-copy{min-width:0;display:flex;flex-direction:column;gap:1px}
+  .eng-name{font-weight:500;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .eng-url{font-size:11px;color:var(--mut);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .eng .remove{
+    border:0;
+    background:transparent;
+    color:var(--mut);
+    font:550 11.5px inherit;
+    cursor:pointer;
+    padding:4px 7px;
+    border-radius:6px;
+    transition:color .14s,background .14s;
+  }
+  .eng .remove:hover{color:var(--danger);background:var(--soft)}
+  .add{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:end}
+  .add label{display:flex;flex-direction:column;gap:4px;font-size:11.5px;font-weight:550;color:var(--mut);min-width:0}
   .add label:first-child{grid-column:1 / -1}
   .add label.wide{grid-column:1;grid-row:2}
-  .add button{grid-column:2;grid-row:2}
-  footer{padding:4px 14px 14px;color:var(--mut);font-size:12px;line-height:1.4}
-  code{font-family:ui-monospace,Consolas,monospace;font-size:.92em}
-  @media (prefers-reduced-motion:reduce){*{transition:none !important}}
+  .add button{grid-column:2;grid-row:2;height:31px}
+  #engState:not(:empty){margin-top:8px}
+
+  /* Companion tab */
+  .platform-callout{
+    display:flex;
+    align-items:center;
+    gap:9px;
+    padding:9px 11px;
+    border-radius:10px;
+    background:var(--warn-soft);
+    border:.5px solid color-mix(in srgb,var(--warn) 32%,transparent);
+    font-size:12px;
+    line-height:1.35;
+    margin-bottom:10px;
+  }
+  .platform-pill{
+    flex:none;
+    font-size:11px;
+    font-weight:600;
+    padding:2px 8px;
+    border-radius:999px;
+    background:var(--surface);
+    color:var(--warn);
+    border:.5px solid color-mix(in srgb,var(--warn) 35%,transparent);
+  }
+  .status-pill{
+    display:flex;
+    align-items:center;
+    gap:8px;
+    padding:8px 11px;
+    border-radius:9px;
+    background:var(--surface-2);
+    border:.5px solid var(--line);
+    font-size:12px;
+    color:var(--fg);
+    margin:0 0 11px;
+  }
+  .status-dot{width:8px;height:8px;border-radius:50%;flex:none;background:var(--mut);transition:background-color .2s,box-shadow .2s}
+  .status-pill[data-state=installed] .status-dot{background:var(--ok);box-shadow:0 0 0 3px var(--ok-soft)}
+  .status-pill[data-state=missing] .status-dot{background:var(--mut)}
+  .status-pill[data-state=checking] .status-dot{background:var(--acc);box-shadow:0 0 0 3px var(--acc-soft)}
+  .status-pill[data-state=unsupported] .status-dot{background:var(--warn)}
+  .feat-list{margin:0 0 12px;padding:0;list-style:none;display:flex;flex-direction:column;gap:5.5px;font-size:12px;color:var(--mut)}
+  .feat-list li{display:flex;align-items:center;gap:8px}
+  .feat-list li::before{content:"";width:5px;height:5px;border-radius:50%;background:var(--acc);flex:none}
+  .companion-actions{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px}
+  .companion-note{margin:0;color:var(--mut);font-size:11.5px;line-height:1.4}
+
+  /* Library folders */
+  .folder-list{display:flex;flex-direction:column}
+  .folder-item + .folder-item{border-top:.5px solid var(--line)}
+  .folder-row{
+    display:grid;
+    grid-template-columns:18px minmax(0,1fr) auto;
+    align-items:center;
+    gap:10px;
+    padding:9px 14px;
+    transition:background .14s ease;
+  }
+  .folder-row:hover{background:color-mix(in srgb,var(--fg) 3%,transparent)}
+  .folder-ic{width:16px;height:16px;color:var(--acc);flex:none}
+  .folder-copy{min-width:0;display:flex;flex-direction:column;gap:1px}
+  .folder-name{font-weight:500;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .folder-path{font-size:11px;color:var(--mut);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .folder-row-btns{display:flex;align-items:center;gap:2px}
+  .folder-row .edit-path,.folder-row .remove{
+    border:0;
+    background:transparent;
+    color:var(--mut);
+    font:550 11.5px inherit;
+    cursor:pointer;
+    padding:4px 7px;
+    border-radius:6px;
+    transition:color .14s,background .14s;
+  }
+  .folder-row .edit-path:hover{color:var(--acc);background:var(--soft)}
+  .folder-row .remove:hover{color:var(--danger);background:var(--soft)}
+  .folder-path-edit{
+    display:flex;
+    align-items:center;
+    gap:6px;
+    padding:0 14px 10px 42px;
+  }
+  .folder-path-edit input{
+    flex:1;
+    min-width:0;
+    font-size:12px;
+    padding:5px 8px;
+    border-radius:7px;
+    border:.5px solid var(--line);
+    background:var(--field);
+    color:var(--fg);
+  }
+  .folder-path-edit input:focus{outline:none;border-color:var(--acc);box-shadow:0 0 0 2px var(--acc-soft)}
+  .folder-path-edit button{padding:5px 9px;font-size:11.5px}
+  .folder-empty{padding:11px 14px;color:var(--mut);font-size:12px;line-height:1.45}
+  .folder-actions{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:10px;
+    padding:9px 14px;
+    border-top:.5px solid var(--line);
+    background:color-mix(in srgb,var(--fg) 2%,transparent);
+  }
+  .folder-actions .status{flex:1;min-width:0;font-size:11.5px}
+
+  code{font-family:ui-monospace,"SF Mono",Consolas,monospace;font-size:.92em}
+  @media (prefers-reduced-motion:reduce){*{transition:none !important;animation:none !important}}
 </style>
 </head>
 <body>
 <header>
   <div class="logo" aria-hidden="true"><img class="logo-glyph" src="../icons/glyph.png" alt="" width="28" height="28"><img class="logo-mark" src="../icons/mark.png" alt="" width="28" height="28"></div>
-  <div class="brand"><h1>Settings</h1><p>Kodabra Reader</p></div>
+  <div class="brand"><h1>Kodabra Reader</h1><p>Preferences</p></div>
   <div class="go">
     <button type="button" id="open"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Open</button>
     <button type="button" id="library"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V2H6.5A2.5 2.5 0 0 0 4 4.5z"/><path d="M20 17v5H6.5A2.5 2.5 0 0 1 4 19.5"/></svg>Library</button>
   </div>
 </header>
 <main>
+  <div class="tabs" role="tablist" aria-label="Settings sections" style="--tab-i:0">
+    <span class="tab-thumb" aria-hidden="true"></span>
+    <button type="button" class="tab on" role="tab" id="tab-general" aria-selected="true" aria-controls="panel-general" data-tab="general">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      <span>General</span>
+    </button>
+    <button type="button" class="tab" role="tab" id="tab-reading" aria-selected="false" aria-controls="panel-reading" data-tab="reading" tabindex="-1">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg>
+      <span>Reading</span>
+    </button>
+    <button type="button" class="tab" role="tab" id="tab-search" aria-selected="false" aria-controls="panel-search" data-tab="search" tabindex="-1">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+      <span>Search</span>
+    </button>
+    <button type="button" class="tab" role="tab" id="tab-companion" aria-selected="false" aria-controls="panel-companion" data-tab="companion" tabindex="-1">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+      <span>Desktop</span>
+    </button>
+  </div>
+
   <form>
-    <fieldset>
-      <legend>Theme</legend>
-      <p class="hint">Menus and toolbars. Page color stays in the reader’s ••• menu.</p>
-      <div class="themes" id="themes" role="radiogroup" aria-label="Theme">
-        <button type="button" data-id="light" role="radio"><span class="swatch" style="background:#ffffff"></span><span>Light</span></button>
-        <button type="button" data-id="sepia" role="radio"><span class="swatch" style="background:#ece2cd"></span><span>Sepia</span></button>
-        <button type="button" data-id="parchment" role="radio"><span class="swatch" style="background:#f6efe0"></span><span>Parchment</span></button>
-        <button type="button" data-id="dark" role="radio"><span class="swatch" style="background:#383838"></span><span>Dark</span></button>
-        <button type="button" data-id="black" role="radio"><span class="swatch" style="background:#111113"></span><span>Black</span></button>
+    <section class="pane" role="tabpanel" id="panel-general" aria-labelledby="tab-general" data-pane="general">
+      <div>
+        <div class="sec-head">
+          <h2 class="sec-title">Appearance</h2>
+          <span class="sec-sub">Menus and toolbars</span>
+        </div>
+        <div class="card card-pad">
+          <div class="themes" id="themes" role="radiogroup" aria-label="Theme">
+            <button type="button" data-id="light" role="radio" style="--t-bg:#eceef3;--t-bar:#f7f8fa;--t-page:#ffffff;--t-ink:#1c1c1e">
+              <span class="mini-win" aria-hidden="true"><span class="mini-bar"><s></s><s></s><s></s></span><span class="mini-page"><i></i><i></i><i></i></span></span>
+              <span>Light</span>
+            </button>
+            <button type="button" data-id="sepia" role="radio" style="--t-bg:#e9dec7;--t-bar:#f3ead8;--t-page:#f8f1e3;--t-ink:#3b3127">
+              <span class="mini-win" aria-hidden="true"><span class="mini-bar"><s></s><s></s><s></s></span><span class="mini-page"><i></i><i></i><i></i></span></span>
+              <span>Sepia</span>
+            </button>
+            <button type="button" data-id="parchment" role="radio" style="--t-bg:#ebe3d5;--t-bar:#e4dac7;--t-page:#f6efe0;--t-ink:#231e18">
+              <span class="mini-win" aria-hidden="true"><span class="mini-bar"><s></s><s></s><s></s></span><span class="mini-page"><i></i><i></i><i></i></span></span>
+              <span>Parchment</span>
+            </button>
+            <button type="button" data-id="dark" role="radio" style="--t-bg:#2b2b2b;--t-bar:#383838;--t-page:#1e1e1e;--t-ink:#f0f0f0">
+              <span class="mini-win" aria-hidden="true"><span class="mini-bar"><s></s><s></s><s></s></span><span class="mini-page"><i></i><i></i><i></i></span></span>
+              <span>Dark</span>
+            </button>
+            <button type="button" data-id="black" role="radio" style="--t-bg:#000000;--t-bar:#141416;--t-page:#000000;--t-ink:#ececf0">
+              <span class="mini-win" aria-hidden="true"><span class="mini-bar"><s></s><s></s><s></s></span><span class="mini-page"><i></i><i></i><i></i></span></span>
+              <span>Black</span>
+            </button>
+          </div>
+          <div class="card-divider">
+            <label class="row-inline">
+              <span class="copy">
+                <span class="name">Match reader theme with page color</span>
+                <span class="desc">Updates the window theme when you pick a page color.</span>
+              </span>
+              <span class="sw"><input type="checkbox" id="syncThemeWithPage"><em></em></span>
+            </label>
+          </div>
+        </div>
       </div>
-    </fieldset>
-    <fieldset>
-      <legend>Reading</legend>
-      <label class="row">Translate to <select id="targetLang"></select></label>
-      <label class="row"><span class="name">Reading speed</span><span class="rate"><input type="range" id="ttsRate" min="0.5" max="2" step="0.1"><b id="ttsRateVal">1.0×</b></span></label>
-      <label class="row">Voice <select id="ttsVoice"><option value="">System default</option></select></label>
-    </fieldset>
-    <fieldset>
-      <legend>ElevenLabs</legend>
-      <p class="hint">Optional voices for Read aloud. The key stays on this device.</p>
-      <div class="keyrow">
-        <input id="elevenKey" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your API key" aria-label="ElevenLabs API key">
-        <button type="button" class="quiet" id="elevenShow">Show</button>
-        <button type="button" class="pri" id="elevenSave">Save</button>
+
+      <div>
+        <div class="sec-head">
+          <h2 class="sec-title">Documents &amp; web pages</h2>
+        </div>
+        <div class="card">
+          <label class="card-row">
+            <span class="copy">
+              <span class="name">Open PDFs &amp; books in Kodabra</span>
+              <span class="desc">Automatically open web and local document links in the reader.</span>
+            </span>
+            <span class="sw"><input type="checkbox" id="autoOpenPdf"><em></em></span>
+          </label>
+          <label class="card-row">
+            <span class="copy">
+              <span class="name">Selection lookup toolbar</span>
+              <span class="desc">Show Read aloud, Dictionary, and Translate on web pages.</span>
+            </span>
+            <span class="sw"><input type="checkbox" id="showSelectionBubble"><em></em></span>
+          </label>
+        </div>
       </div>
-      <p class="status" id="elevenState" role="status"></p>
-      <details>
-        <summary>How to create a key</summary>
-        <ol class="steps">
-          <li>Sign in at <a href="https://elevenlabs.io/app/settings/api-keys">elevenlabs.io</a>.</li>
-          <li>Open Developers, then API Keys.</li>
-          <li>Create a key named kodabra.</li>
-          <li>Turn on Text to Speech, Voices: Read, Models: Read, and User: Read.</li>
-          <li>Copy the key when it appears. ElevenLabs shows it only once.</li>
-          <li>Paste it here and choose Save. Hover Read aloud to pick a voice.</li>
-        </ol>
-      </details>
-    </fieldset>
-    <fieldset>
-      <legend>Search the web</legend>
-      <p class="hint">Used from selected text. Results open in the reader. Put <code>{q}</code> where the words should go.</p>
-      <div id="engines"></div>
-      <div class="add">
-        <label>Name <input id="engName" type="text" placeholder="DuckDuckGo" autocomplete="off"></label>
-        <label class="wide">Address <input id="engUrl" type="text" placeholder="https://duckduckgo.com/?q={q}" spellcheck="false" autocomplete="off"></label>
-        <button type="button" class="pri" id="engAdd">Add</button>
+
+      <div>
+        <div class="sec-head">
+          <h2 class="sec-title">Library folders</h2>
+          <span class="sec-sub">Shown in Home</span>
+        </div>
+        <div class="card">
+          <div class="folder-list" id="folderList"></div>
+          <div class="folder-path-edit" id="folderAddPathForm" hidden>
+            <input type="text" id="folderAddPathInput" placeholder="e.g. D:\Libraryspace or file:///D:/Libraryspace" aria-label="Folder path">
+            <button type="button" class="pri" id="folderAddPathSave">Add</button>
+            <button type="button" class="quiet" id="folderAddPathCancel">Cancel</button>
+          </div>
+          <div class="folder-actions">
+            <p class="status" id="folderState" role="status"></p>
+            <button type="button" class="quiet" id="folderAddPath">Add path…</button>
+            <button type="button" class="pri" id="folderAdd">Add folder…</button>
+          </div>
+        </div>
       </div>
-      <p class="status" id="engState" role="status"></p>
-    </fieldset>
-    <fieldset>
-      <legend>Opening</legend>
-      <label class="row">
-        <span class="copy"><span class="name">Open PDFs in Kodabra</span><span class="desc">Web and local PDF links open here.</span></span>
-        <span class="sw"><input type="checkbox" id="autoOpenPdf"><em></em></span>
-      </label>
-      <label class="row">
-        <span class="copy"><span class="name">Selection toolbar</span><span class="desc">Shows Read aloud, Dictionary, and Translate on web pages.</span></span>
-        <span class="sw"><input type="checkbox" id="showSelectionBubble"><em></em></span>
-      </label>
-    </fieldset>
-    <fieldset id="companion-section">
-      <legend>Windows Companion</legend>
-      <p class="hint">Open local files from Explorer in this browser with format icons and live thumbnails.</p>
-      <p class="status" id="companionState" role="status">Checking status…</p>
-      <div class="companion-actions">
-        <button type="button" class="pri" id="companionInstall">Install companion</button>
-        <button type="button" class="danger" id="companionUninstall" hidden>Uninstall</button>
-        <button type="button" class="quiet" id="companionRefresh">Refresh</button>
+    </section>
+
+    <section class="pane" role="tabpanel" id="panel-reading" aria-labelledby="tab-reading" data-pane="reading" hidden>
+      <div>
+        <div class="sec-head">
+          <h2 class="sec-title">Translation &amp; read aloud</h2>
+        </div>
+        <div class="card">
+          <label class="card-row">
+            <span class="copy"><span class="name">Translate to</span></span>
+            <select id="targetLang"></select>
+          </label>
+          <label class="card-row">
+            <span class="copy"><span class="name">Reading speed</span></span>
+            <span class="rate"><input type="range" id="ttsRate" min="0.5" max="2" step="0.1"><b id="ttsRateVal">1.0×</b></span>
+          </label>
+          <label class="card-row">
+            <span class="copy"><span class="name">Voice</span></span>
+            <select id="ttsVoice"><option value="">System default</option></select>
+          </label>
+        </div>
       </div>
-      <p class="companion-note">You can also uninstall Kodabra Reader from Windows Settings → Apps → Installed apps.</p>
-    </fieldset>
+
+      <div>
+        <div class="sec-head">
+          <h2 class="sec-title">ElevenLabs voices</h2>
+          <span class="sec-sub">Optional</span>
+        </div>
+        <div class="card card-pad">
+          <p class="hint">Add an ElevenLabs API key for neural voices. Your key stays on this device.</p>
+          <div class="keyrow">
+            <input id="elevenKey" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your API key" aria-label="ElevenLabs API key">
+            <button type="button" class="quiet" id="elevenShow">Show</button>
+            <button type="button" class="pri" id="elevenSave">Save</button>
+          </div>
+          <p class="status" id="elevenState" role="status"></p>
+          <div class="el-controls" id="elevenControls" hidden>
+            <label class="el-row"><span class="name">ElevenLabs voice</span><select id="elevenVoice"><option value="">Choose voice…</option></select></label>
+            <label class="el-row"><span class="name">Model</span><select id="elevenModel"><option value="">Default (Flash v2.5)</option></select></label>
+          </div>
+          <details>
+            <summary>How to create a key</summary>
+            <ol class="steps">
+              <li>Sign in at <a href="https://elevenlabs.io/app/settings/api-keys">elevenlabs.io</a>.</li>
+              <li>Open Developers, then API Keys, and create a key named Kodabra.</li>
+              <li>Enable Text to Speech, Voices: Read, Models: Read, and User: Read.</li>
+              <li>Paste it above, select Save, and pick your voice &amp; model.</li>
+            </ol>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <section class="pane" role="tabpanel" id="panel-search" aria-labelledby="tab-search" data-pane="search" hidden>
+      <div>
+        <div class="sec-head">
+          <h2 class="sec-title">Web search engine</h2>
+          <span class="sec-sub">Opens inside reader</span>
+        </div>
+        <div class="card" id="engines"></div>
+      </div>
+
+      <div>
+        <div class="sec-head">
+          <h2 class="sec-title">Add custom engine</h2>
+          <span class="sec-sub">Use <code>{q}</code> for query</span>
+        </div>
+        <div class="card card-pad">
+          <div class="add">
+            <label>Name <input id="engName" type="text" placeholder="DuckDuckGo" autocomplete="off"></label>
+            <label class="wide">Address <input id="engUrl" type="text" placeholder="https://duckduckgo.com/?q={q}" spellcheck="false" autocomplete="off"></label>
+            <button type="button" class="pri" id="engAdd">Add</button>
+          </div>
+          <p class="status" id="engState" role="status"></p>
+        </div>
+      </div>
+    </section>
+
+    <section class="pane" role="tabpanel" id="panel-companion" aria-labelledby="tab-companion" data-pane="companion" hidden>
+      <div id="companion-section">
+        <div class="sec-head">
+          <h2 class="sec-title">Desktop Companion</h2>
+          <span class="sec-sub">Windows integration</span>
+        </div>
+        <div class="card card-pad">
+          <div class="platform-callout" role="note">
+            <span class="platform-pill">Windows only</span>
+            <span>The Kodabra Desktop Companion is currently available only for Windows.</span>
+          </div>
+          <div class="status-pill" data-state="checking" id="companionStatusPill">
+            <span class="status-dot" aria-hidden="true"></span>
+            <p class="status" id="companionState" role="status">Checking companion status…</p>
+          </div>
+          <ul class="feat-list">
+            <li>Format badge icons and live page/cover thumbnails in File Explorer</li>
+            <li>Double-click PDF, EPUB, CBZ, MOBI, FB2, or Markdown files to open directly in your browser</li>
+            <li>Seamless local image loading for Markdown documents</li>
+          </ul>
+          <div class="companion-actions">
+            <button type="button" class="pri" id="companionInstall">Install companion</button>
+            <button type="button" class="quiet" id="companionRefresh">Refresh</button>
+            <button type="button" class="danger" id="companionUninstall" hidden>Uninstall</button>
+          </div>
+          <p class="companion-note">On Windows, you can also uninstall Kodabra Reader from Windows Settings → Apps → Installed apps.</p>
+        </div>
+      </div>
+    </section>
   </form>
 </main>
-<footer>Also opens EPUB, MOBI, FB2, Markdown, TXT, CBZ, and CBR.</footer>
 <script src="../shared/lookup-card.js"></script>
 <script type="module" src="popup.js"></script>
 </body>

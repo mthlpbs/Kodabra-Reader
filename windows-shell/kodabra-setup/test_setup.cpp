@@ -52,6 +52,37 @@ int main(int argc, char** argv) {
     return 1;
   }
 
+  assert(kodabra_setup::IsPowerToysPdfThumbEnabled(
+      R"({"properties":{"pdf-thumbnail-toggle-setting":{"value":true}}})"));
+  assert(kodabra_setup::IsPowerToysPdfThumbEnabled(
+      R"({ "properties" : { "pdf-thumbnail-toggle-setting" : { "value" : true } } })"));
+  assert(!kodabra_setup::IsPowerToysPdfThumbEnabled(
+      R"({"properties":{"pdf-thumbnail-toggle-setting":{"value":false}}})"));
+  assert(!kodabra_setup::IsPowerToysPdfThumbEnabled(
+      R"({"properties":{"svg-thumbnail-toggle-setting":{"value":true}}})"));
+  assert(!kodabra_setup::IsPowerToysPdfThumbEnabled(""));
+
+  {
+    std::wstring start_lnk = kodabra_setup::GetStartMenuShortcutPath();
+    assert(!start_lnk.empty());
+    assert(start_lnk.find(L"Kodabra Reader.lnk") != std::wstring::npos);
+
+    fs::path tmp_lnk = fs::temp_directory_path() / L"kodabra_test_shortcut.lnk";
+    fs::path sys_exe = fs::path(L"C:\\Windows\\System32\\cmd.exe");
+    std::error_code ec;
+    fs::remove(tmp_lnk, ec);
+    bool created = kodabra_setup::CreateWindowsShortcut(
+        tmp_lnk.wstring(),
+        sys_exe.wstring(),
+        sys_exe.parent_path().wstring(),
+        sys_exe.wstring(),
+        L"Kodabra Reader Test");
+    assert(created);
+    assert(fs::is_regular_file(tmp_lnk, ec));
+    assert(fs::file_size(tmp_lnk, ec) > 100);
+    fs::remove(tmp_lnk, ec);
+  }
+
   std::cout << "kodabra-setup C++ tests passed (hybrid icons + browser detection, "
             << browsers.size() << " browser(s) detected).\n";
   return 0;

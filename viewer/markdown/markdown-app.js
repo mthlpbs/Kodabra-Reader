@@ -4,6 +4,7 @@ import { openWebPage, linksOpenInSheet } from '../web-search.js';
 import { svgMenuItems, imgMenuItems, tableMenuItems, linkMenuItems } from '../book/book-media.js';
 import { renderMarkdown, toggleTaskInMarkdown, computeMarkdownStats } from './md-parser.js';
 import { classifyImageSource, rewriteOnlineImageUrl, fetchImageBlobUrl, readImageFromDirHandle, normalizeRelativeAssetPath, inferRepoRawBaseUrls } from './md-images.js';
+import { nestFlatToc, renderTocTree } from '../toc-tree.js';
 
 const DEF = {
   mode: 'read', // 'read' | 'split' | 'edit'
@@ -39,6 +40,7 @@ class MarkdownApp {
     this.sbTab = 'outline';
     this.searchState = { q: '', results: [], cur: -1 };
     this.headings = [];
+    this.expandedOutlineIds = new Set();
     this.frontmatter = [];
     this.stats = computeMarkdownStats(this.source);
     this.syncingFrom = null;
@@ -1230,20 +1232,20 @@ class MarkdownApp {
         B.append(h('div', { class: 'sb-empty' }, 'No headings found. Add # headings to build an outline.'));
         return;
       }
-      for (const hd of this.headings) {
-        const btn = h('button', {
-          type: 'button',
-          class: 'toc-item',
-          'data-id': hd.id,
-          style: `--toc-level:${hd.level - 1}`,
-          onclick: () => {
-            if (this.s.mode === 'edit') this.setMode('split');
-            const target = this.article.querySelector('#' + CSS.escape(hd.id));
-            target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-          },
-        }, h('span', {}, hd.text), h('span', { class: 'pg' }, `H${hd.level}`));
-        B.append(btn);
-      }
+      const nested = nestFlatToc(this.headings, (hd) => hd?.level || 1);
+      B.append(renderTocTree(nested, {
+        ariaLabel: 'Document outline',
+        expandedKeys: this.expandedOutlineIds,
+        getKey: (n) => n.item.id,
+        getTitle: (n) => n.item.text,
+        getAttrs: (n) => ({ 'data-id': n.item.id }),
+        getExtra: (n) => h('span', { class: 'pg' }, `H${n.item.level}`),
+        onSelect: (n) => {
+          if (this.s.mode === 'edit') this.setMode('split');
+          const target = this.article.querySelector('#' + CSS.escape(n.item.id));
+          target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        },
+      }));
     } else if (this.sbTab === 'search') {
       const pin = h('div', { class: 'sb-search-pin' });
       pin.append(findBar({
@@ -1346,16 +1348,23 @@ class MarkdownApp {
         role: 'radio',
         'aria-checked': 'false',
         title: opt.id === 'adaptive' ? 'Auto (matches theme)' : opt.label,
-        onclick: () => { window.InkChrome?.setPageTheme?.(opt.id); syncUi(); },
+        onclick: async () => {
+          const p = window.InkChrome?.setPageTheme?.(opt.id);
+          syncUi();
+          await p;
+          if (pop.isConnected) syncUi();
+        },
       });
       card.append(h('i', { class: 'sw', style: `background:${opt.swatch}` }), opt.label);
       themeBtns.push([opt.id, card]);
       pageColorsRow.append(card);
     }
     const syncCheck = h('input', { type: 'checkbox' });
-    syncCheck.onchange = () => {
-      window.InkChrome?.setSyncThemeWithPage?.(syncCheck.checked);
+    syncCheck.onchange = async () => {
+      const p = window.InkChrome?.setSyncThemeWithPage?.(syncCheck.checked);
       syncUi();
+      await p;
+      if (pop.isConnected) syncUi();
     };
     const syncWrap = h('label', { class: 'menu-seg-check' }, syncCheck, h('span', {}, 'Match reader theme'));
     const pageColorsSection = h('div', { class: 'menu-seg-wrap bk-page-colors-wrap' },

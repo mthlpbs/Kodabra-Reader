@@ -24,7 +24,7 @@ const GUID CLSID_KodabraThumb = {
     {0x9C, 0x61, 0x5D, 0x2E, 0x8F, 0x4A, 0x1B, 0x30},
 };
 
-constexpr size_t kMaxDocBytes = 64 * 1024 * 1024;
+constexpr size_t kMaxDocBytes = 256 * 1024 * 1024;
 std::atomic<ULONG> g_dll_refs{0};
 
 std::string WideToUtf8(const wchar_t* wstr) {

@@ -10,8 +10,8 @@ export const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 export const icon = (n) => `<svg><use href="#i-${n}"/></svg>`;
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-/** Format badges shipped in icons/formats. Markdown is included for a reader that is not built yet. */
-const FORMAT_ICONS = new Set(['pdf', 'epub', 'mobi', 'fb2', 'cbz', 'cbr', 'md']);
+/** Format badges shipped in icons/formats. */
+const FORMAT_ICONS = new Set(['pdf', 'epub', 'mobi', 'fb2', 'cbz', 'cbr', 'md', 'txt']);
 export function formatIconUrl(format) {
   const key = String(format || '').toLowerCase();
   return FORMAT_ICONS.has(key) ? chrome.runtime.getURL(`icons/formats/${key}.png`) : '';
@@ -39,9 +39,13 @@ export async function openSettingsPanel() {
     const markup = new DOMParser().parseFromString(await response.text(), 'text/html');
     if (!panel.isConnected) return;
     const root = content.attachShadow({ mode: 'open' });
-    const sheet = markup.querySelector('style').textContent.replace(':root', '.settings-panel')
-      .replace(/\bbody(?=\{)/g, '.settings-panel') + '\n.settings-panel{width:100%;min-height:100%;}';
-    const wrapper = h('div', { class: 'settings-panel' }, markup.querySelector('main'));
+    const sheet = markup.querySelector('style').textContent
+      .replaceAll(':root', '.settings-panel')
+      .replace(/\[data-theme=([^\]]+)\]\s+body\s*\{/g, '[data-theme=$1].settings-panel{')
+      .replace(/\bbody\s*\{/g, '.settings-panel{') +
+      '\n.settings-panel{width:100%;max-height:none;min-height:100%;background:transparent;color:var(--fg);}';
+    const curTheme = document.documentElement.dataset.theme || 'light';
+    const wrapper = h('div', { class: 'settings-panel', 'data-theme': curTheme }, markup.querySelector('main'));
     root.append(h('style', {}, sheet), wrapper);
     await initSettings(root, wrapper);
   } catch {
@@ -428,28 +432,93 @@ export function selectionMenu(text, rect, extra = []) {
 /* ---------- settings: see shared/settings.js (local, mirrored to sync) ---------- */
 
 /* ---------- IndexedDB library (stores recently opened files) ---------- */
-const DB = 'inkwell', STORE = 'files', META = 'meta', HANDLES = 'handles';
+const DB = 'inkwell', STORE = 'files', META = 'meta', HANDLES = 'handles', HISTORY = 'history', THUMBS = 'thumbs';
 const MAX_STORED_FILE_BYTES = 1536 * 1024 * 1024;
 function idb() {
   return new Promise((res, rej) => {
-    const r = indexedDB.open(DB, 2);
+    const r = indexedDB.open(DB, 4);
     r.onupgradeneeded = () => {
       const db = r.result;
       if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE);
       if (!db.objectStoreNames.contains(META)) db.createObjectStore(META, { keyPath: 'id' });
       if (!db.objectStoreNames.contains(HANDLES)) db.createObjectStore(HANDLES);
+      if (!db.objectStoreNames.contains(HISTORY)) db.createObjectStore(HISTORY, { keyPath: 'id' });
+      if (!db.objectStoreNames.contains(THUMBS)) db.createObjectStore(THUMBS, { keyPath: 'k' });
     };
     r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
   });
 }
 const tx = async (store, mode, fn) => { const db = await idb(); return new Promise((res, rej) => { const t = db.transaction(store, mode); const r = fn(t.objectStore(store)); t.oncomplete = () => res(r?.result); t.onerror = () => rej(t.error); }); };
+export const HistoryStore = {
+  async list() {
+    let all = await tx(HISTORY, 'readonly', (s) => s.getAll()).catch(() => []);
+    let seeded = false;
+    try { seeded = localStorage.getItem('kodabra:histSeeded') === '1'; } catch {}
+    if ((!all || !all.length) && !seeded) {
+      const lib = await Library.list().catch(() => []);
+      if (lib.length) {
+        for (const m of lib) {
+          const item = {
+            id: m.id,
+            name: m.name,
+            title: m.title || m.name,
+            author: m.author || '',
+            format: m.format || '',
+            size: m.size || 0,
+            source: m.source || '',
+            cover: m.cover || '',
+            progress: m.progress || 0,
+            openedAt: m.opened || Date.now(),
+            visits: 1,
+          };
+          await tx(HISTORY, 'readwrite', (s) => s.put(item)).catch(() => {});
+        }
+        all = await tx(HISTORY, 'readonly', (s) => s.getAll()).catch(() => []);
+      }
+      try { localStorage.setItem('kodabra:histSeeded', '1'); } catch {}
+    }
+    return (all || []).sort((a, b) => (b.openedAt || 0) - (a.openedAt || 0));
+  },
+  async record(meta) {
+    if (!meta?.id) return;
+    const old = await tx(HISTORY, 'readonly', (s) => s.get(meta.id)).catch(() => null);
+    const entry = {
+      id: meta.id,
+      name: meta.name || old?.name || '',
+      title: meta.title || old?.title || meta.name || '',
+      author: meta.author || old?.author || '',
+      format: meta.format || old?.format || '',
+      size: meta.size ?? old?.size ?? 0,
+      source: meta.source || old?.source || '',
+      cover: meta.cover || old?.cover || '',
+      progress: meta.progress ?? old?.progress ?? 0,
+      openedAt: Date.now(),
+      visits: (old?.visits || 0) + 1,
+    };
+    await tx(HISTORY, 'readwrite', (s) => s.put(entry));
+    try { localStorage.setItem('kodabra:histSeeded', '1'); } catch {}
+    const all = await this.list();
+    for (const stale of all.slice(200)) await this.remove(stale.id);
+  },
+  async update(id, patch) {
+    const m = await tx(HISTORY, 'readonly', (s) => s.get(id)).catch(() => null);
+    if (m) await tx(HISTORY, 'readwrite', (s) => s.put({ ...m, ...patch }));
+  },
+  async remove(id) {
+    await tx(HISTORY, 'readwrite', (s) => s.delete(id)).catch(() => {});
+  },
+  async clear() {
+    await tx(HISTORY, 'readwrite', (s) => s.clear()).catch(() => {});
+    try { localStorage.setItem('kodabra:histSeeded', '1'); } catch {}
+  },
+};
 export const Library = {
   async list() { const all = await tx(META, 'readonly', (s) => s.getAll()); return (all || []).sort((a, b) => b.opened - a.opened); },
   async get(id) { return tx(STORE, 'readonly', (s) => s.get(id)); },
   async meta(id) { return tx(META, 'readonly', (s) => s.get(id)); },
   async getHandle(id) { return tx(HANDLES, 'readonly', (s) => s.get(id)).catch(() => null); },
   async putHandle(id, handle) { if (handle) await tx(HANDLES, 'readwrite', (s) => s.put(handle, id)).catch(() => {}); },
-  /** Every remembered folder handle (per-document `dir:` and shared `root:` grants). */
+  /** Every remembered folder handle (per-document `dir:`, shared `root:`, and user-configured `folder:` grants). */
   async dirHandles() {
     try {
       const db = await idb();
@@ -460,7 +529,7 @@ export const Library = {
         req.onsuccess = () => {
           const c = req.result;
           if (!c) return;
-          if (typeof c.key === 'string' && /^(?:dir|root):/.test(c.key) && c.value?.kind === 'directory') out.push(c.value);
+          if (typeof c.key === 'string' && /^(?:dir|root|folder):/.test(c.key) && c.value?.kind === 'directory') out.push(c.value);
           c.continue();
         };
         t.oncomplete = () => res(out);
@@ -485,11 +554,16 @@ export const Library = {
       try { await tx(STORE, 'readwrite', (s) => s.put(blob, meta.id)); } catch { /* quota fallback relies on source/handle */ }
     }
     if (handle) await this.putHandle(meta.id, handle);
+    await HistoryStore.record(meta).catch(() => {});
     const list = await this.list();
     for (const m of list.slice(30)) await this.remove(m.id);
     return meta;
   },
-  async update(id, patch) { const m = await this.meta(id); if (m) await tx(META, 'readwrite', (s) => s.put({ ...m, ...patch })); },
+  async update(id, patch) {
+    const m = await this.meta(id);
+    if (m) await tx(META, 'readwrite', (s) => s.put({ ...m, ...patch }));
+    await HistoryStore.update(id, patch).catch(() => {});
+  },
   async remove(id) {
     await tx(META, 'readwrite', (s) => s.delete(id));
     await tx(STORE, 'readwrite', (s) => s.delete(id));
@@ -499,7 +573,21 @@ export const Library = {
   async clear() {
     await tx(META, 'readwrite', (s) => s.clear());
     await tx(STORE, 'readwrite', (s) => s.clear());
-    await tx(HANDLES, 'readwrite', (s) => s.clear()).catch(() => {});
+    try {
+      const db = await idb();
+      await new Promise((res, rej) => {
+        const t = db.transaction(HANDLES, 'readwrite');
+        const req = t.objectStore(HANDLES).openCursor();
+        req.onsuccess = () => {
+          const c = req.result;
+          if (!c) return;
+          if (typeof c.key !== 'string' || !c.key.startsWith('folder:')) c.delete();
+          c.continue();
+        };
+        t.oncomplete = () => res();
+        t.onerror = () => rej(t.error);
+      });
+    } catch { /* ignore */ }
   },
 };
 
@@ -640,10 +728,19 @@ export const TTS = {
         if (ch.elevenLabsKey) { this.elevenVoices = null; this.speechModels = null; this.account = null; this.accountAt = 0; this.pending = 0; this.unclaimed = 0; this.refreshPanel?.(); }
         const next = ch.settings?.newValue;
         if (!next) return;
+        const prevVoice = this.voice;
+        const prevModel = this.model;
         if (next.ttsRate) this.rate = next.ttsRate;
+        if (next.ttsPitch) this.pitch = next.ttsPitch;
+        if (next.ttsVoice != null) this.voice = (next.ttsVoice || '').startsWith('kokoro:') ? '' : (next.ttsVoice || '');
         if (next.elevenModel != null) this.model = next.elevenModel;
         if (next.elevenStability != null) this.stability = next.elevenStability;
         if (next.elevenSimilarity != null) this.similarity = next.elevenSimilarity;
+        if (prevVoice !== this.voice || prevModel !== this.model) {
+          this.ahead?.clear();
+          if (this.playing) this.skip(0);
+        }
+        this.syncPanel?.();
       });
     }
   },
@@ -712,8 +809,8 @@ export const TTS = {
   modelPick() {
     const models = this.speechModels || [];
     const found = models.find((m) => m.id === this.model) || models.find((m) => m.id === 'eleven_flash_v2_5') || models[0];
-    if (isFreePlan(this.account) && found) return found;
-    return { id: 'eleven_flash_v2_5', name: 'Flash', cost: 1, max: 2500 };
+    if (found) return found;
+    return { id: this.model || 'eleven_flash_v2_5', name: 'Flash', cost: 1, max: 2500 };
   },
   creditView() {
     if (!this.account) return null;
@@ -771,7 +868,7 @@ export const TTS = {
     });
   },
   async ensureModels(key) {
-    if (!isFreePlan(this.account) || this.speechModels) return;
+    if (this.speechModels) return;
     try {
       this.speechModels = await listSpeechModels(key);
       this.modelNote = '';
@@ -1005,7 +1102,7 @@ export const TTS = {
       credits.textContent = loadingVoices ? 'Loading ElevenLabs voices…' : creditsLabel(this.creditView()) || this.creditNote || '';
     };
     this.paintModels = () => {
-      const models = this.eleven() && isFreePlan(this.account) ? (this.speechModels || []) : [];
+      const models = this.eleven() ? (this.speechModels || []) : [];
       modelRow.hidden = !models.length;
       if (!models.length) return;
       const pick = this.modelPick();
@@ -1020,6 +1117,14 @@ export const TTS = {
       for (const v of list) similar.append(h('option', { value: 'eleven:' + v.voice_id }, voiceLabel(v)));
       similarRow.hidden = !this.eleven();
       note.textContent = [this.elevenNote, this.modelNote].filter(Boolean).join(' ');
+    };
+    this.syncPanel = () => {
+      if (!inner.isConnected) return;
+      if (speed && speedOut) { speed.value = this.rate; speedOut.textContent = Number(this.rate).toFixed(1) + '×'; }
+      if (pitch && pitchOut) { pitch.value = this.pitch; pitchOut.textContent = Number(this.pitch).toFixed(2); pitch.disabled = this.eleven(); }
+      if ([...voice.options].some((o) => o.value === this.voice)) voice.value = this.voice;
+      this.paintSimilar();
+      this.paintModels();
     };
     this.refreshPanel = async () => {
       loadingVoices = true;
@@ -1038,10 +1143,10 @@ export const TTS = {
           this.elevenVoices = await listVoices(key);
           this.speechModels = null;
           await this.ensureAccount(key, true);
+          await this.ensureModels(key);
           if (isFreePlan(this.account)) {
-            await this.ensureModels(key);
             this.elevenVoices = voicesForPlan(this.elevenVoices, this.account);
-          } else this.modelNote = '';
+          }
           this.elevenNote = '';
         }
       } catch (err) {

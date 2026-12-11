@@ -8,6 +8,7 @@ import { extractChapterBlocksFromDom, paginateBlocks, findPageForAnchor, Paginat
 import { LiveReflowGovernor } from './live-reflow.js';
 import { BookReferences, decorateChapterReferences } from './book-references.js';
 import { svgMenuItems, imgMenuItems, tableMenuItems, linkMenuItems } from './book-media.js';
+import { nestFlatToc, renderTocTree, expandTocAncestors } from '../toc-tree.js';
 
 const GAP = 64;
 const SCROLL_MIN_ZOOM = 0.4, SCROLL_MAX_ZOOM = 4;
@@ -1334,7 +1335,10 @@ class BookReader {
     const previous = $('.toc-item.on', this.sbBody);
     const current = $(`.toc-item[data-ch="${ch}"][data-first="1"]`, this.sbBody);
     if (previous !== current) previous?.classList.remove('on');
-    current?.classList.add('on');
+    if (current) {
+      current.classList.add('on');
+      expandTocAncestors(current);
+    }
   }
   tocTitleFor(ch) {
     this.tocTitles ||= new Map();
@@ -1638,10 +1642,22 @@ class BookReader {
         this.book.cover ? h('img', { class: 'doc-meta-cover', src: this.book.cover, alt: '' }) : null,
         h('div', { class: 'doc-meta-text' }, h('div', { class: 'doc-meta-title' }, this.book.title || this.ctx.name), sub)));
       const seen = new Set();
-      for (const t of this.book.toc) {
-        const first = !seen.has(t.ch); seen.add(t.ch);
-        B.append(h('button', { class: 'toc-item', dir: 'auto', 'data-ch': t.ch, 'data-first': first ? '1' : '0', style: `--toc-level:${t.level}`, onclick: () => this.goTo(t.ch, t.anchor ? { anchor: t.anchor } : {}) }, t.title));
-      }
+      const nested = nestFlatToc(this.book.toc, (t) => t?.level || 0);
+      B.append(renderTocTree(nested, {
+        ariaLabel: 'Table of contents',
+        getTitle: (n) => n.item.title,
+        getAttrs: (n) => {
+          const t = n.item;
+          const first = !seen.has(t.ch);
+          seen.add(t.ch);
+          return { 'data-ch': t.ch, 'data-first': first ? '1' : '0' };
+        },
+        onSelect: (n) => {
+          const t = n.item;
+          this.goTo(t.ch, t.anchor ? { anchor: t.anchor } : {});
+        },
+      }));
+      this.syncSidebarChapter(this.ch);
     } else if (this.sbTab === 'bm') {
       const list = [...this.data.bookmarks].sort((a, b) => a.ch - b.ch || a.off - b.off);
       if (!list.length) B.innerHTML = '<div class="sb-empty">No bookmarks yet.<br>Press <b>B</b> or the bookmark button to save your place.</div>';
@@ -1844,9 +1860,11 @@ class BookReader {
         role: 'radio',
         'aria-checked': 'false',
         title: opt.id === 'adaptive' ? 'Auto (matches theme)' : opt.label,
-        onclick: () => {
-          window.InkChrome?.setPageTheme?.(opt.id);
+        onclick: async () => {
+          const p = window.InkChrome?.setPageTheme?.(opt.id);
           syncUi();
+          await p;
+          if (pop.isConnected) syncUi();
         },
       });
       card.append(h('i', { class: 'sw', style: `background:${opt.swatch}` }), opt.label);
@@ -1854,9 +1872,11 @@ class BookReader {
       pageColorsRow.append(card);
     }
     const syncCheck = h('input', { type: 'checkbox' });
-    syncCheck.onchange = () => {
-      window.InkChrome?.setSyncThemeWithPage?.(syncCheck.checked);
+    syncCheck.onchange = async () => {
+      const p = window.InkChrome?.setSyncThemeWithPage?.(syncCheck.checked);
       syncUi();
+      await p;
+      if (pop.isConnected) syncUi();
     };
     const syncWrap = h('label', { class: 'menu-seg-check' }, syncCheck, h('span', {}, 'Match reader theme'));
     const pageColorsSection = h('div', { class: 'menu-seg-wrap bk-page-colors-wrap' },
@@ -2096,6 +2116,38 @@ class BookReader {
     addEventListener('keydown', onKey, true);
     addEventListener('resize', onResize);
     setTimeout(() => { if (this.layoutClose === close && pop.isConnected) addEventListener('pointerdown', close); }, 0);
+  }
+
+  extraChromeMenuItems() {
+    return [
+      { heading: 'Document' },
+      { icon: 'globe', label: 'Document properties', run: () => this.properties() },
+    ];
+  }
+
+  properties() {
+    const label = (this.ctx.format || 'book').toUpperCase();
+    const fmtIcon = formatIconUrl(this.ctx.format);
+    const size = this.ctx.bytes.length >= 1048576
+      ? (this.ctx.bytes.length / 1048576).toFixed(2) + ' MB'
+      : Math.max(1, Math.ceil(this.ctx.bytes.length / 1024)) + ' KB';
+    const rows = [
+      ['File', this.ctx.name],
+      ['Title', this.book.title],
+      ['Author', this.book.author],
+      ['Format', label],
+      ['Chapters', String(this.book.chapters?.length || 0)],
+      ['Size', size],
+    ];
+    const head = h('div', { class: 'doc-props-head' },
+      fmtIcon ? h('img', { class: 'doc-props-icon', src: fmtIcon, alt: label }) : null,
+      h('div', {},
+        h('div', { class: 'doc-props-name' }, this.book.title || this.ctx.name),
+        h('div', { class: 'hint' }, label)));
+    const list = h('div', {
+      html: rows.filter((r) => r[1]).map(([k, v]) => `<div style="display:flex;gap:12px;padding:5px 0;border-bottom:1px solid var(--line)"><span class="hint" style="width:100px">${k}</span><span>${esc(v)}</span></div>`).join(''),
+    });
+    modal({ title: 'Document properties', body: h('div', {}, head, list), actions: [{ label: 'Close', cls: 'primary' }] });
   }
 
   onTheme() { /* CSS variables handle theme switching */ }

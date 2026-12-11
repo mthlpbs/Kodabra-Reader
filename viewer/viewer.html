@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>kodabra Reader</title>
-<link id="favicon" rel="icon" type="image/png" href="../icons/icon128.png">
+<script src="boot-head.js"></script>
 <link rel="stylesheet" href="viewer.css">
 <style>
   /* Fragment filters must live in the document. An external stylesheet resolves url(#id) against the css file. */
@@ -101,6 +101,15 @@
   <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
   <symbol id="i-more-vertical" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></symbol>
+  <symbol id="i-external" viewBox="0 0 24 24"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></symbol>
+  <symbol id="i-folder-plus" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 11v6M9 14h6"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></symbol>
+  <symbol id="i-sort" viewBox="0 0 24 24"><path d="M3 6h14M3 12h10M3 18h6M18 8v10M15 15l3 3 3-3"/></symbol>
 </svg>
 
 <div id="app">
@@ -108,11 +117,20 @@
     <div class="tb-left">
       <button class="ib" id="btn-home" title="Library (Alt+L)"><svg><use href="#i-home"/></svg></button>
       <button class="ib" id="btn-sidebar" title="Toggle sidebar (F4)" aria-controls="sidebar" aria-expanded="false"><svg><use href="#i-sidebar"/></svg></button>
-      <div class="doc-title" id="doc-title"><span id="doc-title-text">kodabra</span><span id="doc-path" class="doc-path" hidden></span></div>
+      <div class="home-brand-logo" id="home-brand-logo" aria-hidden="true">
+        <img class="logo-glyph" src="../icons/glyph.png" alt="">
+        <img class="logo-mark" src="../icons/mark.png" alt="">
+      </div>
+      <div class="doc-title" id="doc-title"><span id="doc-title-text">Kodabra Reader</span><span id="doc-path" class="doc-path" hidden></span></div>
     </div>
     <div class="tb-center" id="tb-center"></div>
     <div class="tb-right" id="tb-right">
       <div id="tb-right-mode"></div>
+      <button class="btn primary home-open-btn" id="btn-home-open" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="home-open-pop">
+        <svg><use href="#i-plus"/></svg>
+        <span>Open</span>
+        <svg class="chev"><use href="#i-down"/></svg>
+      </button>
       <button class="ib" id="btn-theme" title="Theme" hidden><svg><use href="#i-moon"/></svg></button>
       <button class="ib" id="btn-full" title="Full screen" hidden><svg><use href="#i-full"/></svg></button>
       <button class="ib" id="btn-chrome" title="More"><svg><use href="#i-more"/></svg></button>
@@ -123,27 +141,85 @@
     <aside id="sidebar" aria-label="Document sidebar" hidden inert><div id="sidebar-content"></div></aside>
     <main id="stage">
       <section id="home">
-        <div class="home-inner">
-          <div class="hero">
-            <div class="logo" aria-hidden="true">
-              <img class="logo-glyph" src="../icons/glyph.png" alt="">
-              <img class="logo-mark" src="../icons/mark.png" alt="">
+        <input type="file" id="file-input" accept=".pdf,.epub,.mobi,.prc,.azw,.fb2,.zip,.txt,.cbz,.cbr,.cb7,.md,.markdown,.mdown,.mkd,.mkdn" hidden>
+        <div class="home-shell">
+          <aside class="home-rail" aria-label="Home navigation">
+            <div class="rail-group">
+              <button type="button" class="rail-item on" id="rail-library" data-view="library">
+                <svg><use href="#i-book"/></svg>
+                <span class="rail-lbl">Library</span>
+                <span class="rail-count" id="rail-lib-count">0</span>
+              </button>
+              <button type="button" class="rail-item" id="rail-history" data-view="history">
+                <svg><use href="#i-clock"/></svg>
+                <span class="rail-lbl">History</span>
+                <span class="rail-count" id="rail-hist-count">0</span>
+              </button>
             </div>
-            <h1>kodabra Reader</h1>
-            <p>Edit PDFs and read EPUB, MOBI, FB2, TXT, CBZ &amp; CBR — beautifully.</p>
+            <div class="rail-sec">
+              <div class="rail-sec-head">
+                <span>Folders</span>
+                <button type="button" class="ib rail-add" id="btn-rail-add-folder" title="Add folder…" aria-label="Add folder"><svg><use href="#i-folder-plus"/></svg></button>
+              </div>
+              <div class="rail-folders" id="rail-folders"></div>
+            </div>
+          </aside>
+          <div class="home-main">
+            <div class="home-bar">
+              <div class="home-heading" id="home-heading">
+                <h1 class="home-title" id="home-title">Library</h1>
+                <div class="home-crumbs" id="home-crumbs" hidden></div>
+              </div>
+              <div class="home-controls">
+                <label class="home-search-wrap">
+                  <svg class="home-search-ic" aria-hidden="true"><use href="#i-search"/></svg>
+                  <input type="search" id="home-search" placeholder="Search…" aria-label="Filter items" autocomplete="off" spellcheck="false">
+                  <button type="button" class="home-search-clear" id="home-search-clear" title="Clear search" aria-label="Clear search" hidden><svg><use href="#i-x"/></svg></button>
+                </label>
+                <button type="button" class="btn ghost home-sort-btn" id="btn-home-sort" title="Sort" aria-haspopup="menu"><svg><use href="#i-sort"/></svg><span id="home-sort-lbl">Recent</span></button>
+                <div class="group home-view-seg" id="home-view-toggle" role="group" aria-label="Layout">
+                  <button type="button" class="ib on" data-mode="grid" title="Grid view" aria-label="Grid view" aria-pressed="true"><svg><use href="#i-grid"/></svg></button>
+                  <button type="button" class="ib" data-mode="list" title="List view" aria-label="List view" aria-pressed="false"><svg><use href="#i-list"/></svg></button>
+                </div>
+                <div class="home-bar-actions" id="home-bar-actions"></div>
+              </div>
+            </div>
+            <div class="home-content" id="home-content"></div>
           </div>
-          <label class="drop" id="drop">
-            <input type="file" id="file-input" accept=".pdf,.epub,.mobi,.prc,.azw,.fb2,.zip,.txt,.cbz,.cbr,.cb7,.md,.markdown,.mdown,.mkd" hidden>
-            <svg class="drop-ic"><use href="#i-folder"/></svg>
-            <strong>Drop a file here or click to browse</strong>
-            <span>PDF · EPUB · MOBI · FB2 · TXT · MD · CBZ · CBR</span>
-          </label>
-          <form class="url-row" id="url-form">
-            <input type="url" id="url-input" placeholder="…or paste a link to a PDF / EPUB / comic / Markdown">
-            <button class="btn primary">Open</button>
-          </form>
-          <div class="lib-head"><h2>Recent</h2><div style="display:flex;gap:6px"><button class="btn ghost" id="btn-new-md">New Markdown</button><button class="btn ghost" id="lib-clear">Clear</button></div></div>
-          <div class="library" id="library"></div>
+        </div>
+        <div class="home-open-pop" id="home-open-pop" role="dialog" aria-label="Open document" hidden>
+          <div class="open-tabs" role="tablist" aria-label="Open source">
+            <button type="button" class="open-tab on" role="tab" aria-selected="true" data-open-tab="file"><svg><use href="#i-file"/></svg><span>File</span></button>
+            <button type="button" class="open-tab" role="tab" aria-selected="false" data-open-tab="url"><svg><use href="#i-globe"/></svg><span>URL</span></button>
+          </div>
+          <div class="open-pane" id="open-pane-file">
+            <div class="open-drop" id="open-drop" tabindex="0" role="button" aria-label="Drop a file or folder here, or browse">
+              <svg class="open-drop-ic" aria-hidden="true"><use href="#i-folder"/></svg>
+              <strong>Drop a file or folder here</strong>
+              <span>PDF, EPUB, MOBI, FB2, CBZ, CBR, MD, TXT</span>
+            </div>
+            <div class="open-actions">
+              <button type="button" class="btn primary" id="btn-open-browse"><svg><use href="#i-folder"/></svg><span>Browse files…</span></button>
+              <button type="button" class="btn" id="btn-open-new-md"><svg><use href="#i-edit"/></svg><span>New Markdown</span></button>
+            </div>
+          </div>
+          <div class="open-pane" id="open-pane-url" hidden>
+            <form class="open-url-form" id="url-form">
+              <label class="open-url-lbl" for="url-input">Document address</label>
+              <input type="url" class="inp" id="url-input" placeholder="https://… or file:///…" autocomplete="off" spellcheck="false">
+              <p class="open-url-hint">Opens PDF, EPUB, MOBI, FB2, CBZ, CBR, Markdown, or TXT links.</p>
+              <div class="open-actions">
+                <button type="submit" class="btn primary">Open URL</button>
+              </div>
+            </form>
+          </div>
+        </div>
+        <div class="home-drop-overlay" id="home-drop-overlay" hidden aria-hidden="true">
+          <div class="home-drop-card">
+            <svg><use href="#i-folder"/></svg>
+            <strong>Drop to open in Kodabra Reader</strong>
+            <span>Supports books, PDFs, comics, Markdown, and folders</span>
+          </div>
         </div>
       </section>
       <section id="view" hidden></section>

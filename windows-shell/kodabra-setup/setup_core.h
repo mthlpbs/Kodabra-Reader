@@ -56,4 +56,17 @@ OperationResult UninstallCompanion(const ProgressFn& on_progress);
 // Parses an .ico file on disk and returns its embedded frame sizes (used in build verification tests).
 std::vector<IcoFrameInfo> InspectIcoFile(const std::wstring& ico_path);
 
+// Returns true if PowerToys File Explorer settings.json has PDF thumbnails enabled.
+bool IsPowerToysPdfThumbEnabled(const std::string& settings_json);
+
+// Returns the Start Menu Programs shortcut path (<Programs>\Kodabra Reader.lnk).
+std::wstring GetStartMenuShortcutPath();
+
+// Creates a Windows Shell .lnk shortcut file via IShellLinkW + IPersistFile.
+bool CreateWindowsShortcut(const std::wstring& lnk_path,
+                           const std::wstring& target_exe,
+                           const std::wstring& work_dir,
+                           const std::wstring& icon_path,
+                           const std::wstring& description);
+
 }  // namespace kodabra_setup

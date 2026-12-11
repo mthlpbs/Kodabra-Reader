@@ -462,6 +462,31 @@ extern "system" {
     fn GetCurrentProcessId() -> u32;
 }
 
+#[link(name = "user32")]
+extern "system" {
+    fn MessageBoxW(
+        hwnd: *mut c_void,
+        lp_text: *const u16,
+        lp_caption: *const u16,
+        u_type: u32,
+    ) -> i32;
+}
+
+fn show_warning_dialog(title: &str, msg: &str) {
+    const MB_OK: u32 = 0x0000_0000;
+    const MB_ICONWARNING: u32 = 0x0000_0030;
+    let w_title = to_wide(title);
+    let w_msg = to_wide(msg);
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            w_msg.as_ptr(),
+            w_title.as_ptr(),
+            MB_OK | MB_ICONWARNING,
+        );
+    }
+}
+
 fn reg_read_hkcu_sz(subkey: &str, value_name: &str) -> Option<String> {
     let w_sub = to_wide(subkey);
     let w_val = to_wide(value_name);
@@ -722,11 +747,13 @@ struct ServerState {
     token: String,
     port: u16,
     ext_id: String,
+    browser_name: String,
     targets: Vec<TargetFile>,
     open_hits: AtomicUsize,
     file_hits: AtomicUsize,
     dir_hits: AtomicUsize,
     active_transfers: AtomicUsize,
+    missing_notified: AtomicBool,
     started_at: Instant,
     last_activity_ms: AtomicU64,
 }
@@ -870,15 +897,39 @@ fn stream_disk_file(
     flushed
 }
 
-fn render_open_html(viewer_target: &str, display_name: &str) -> Vec<u8> {
-    let target_json = viewer_target
-        .replace('\\', "\\\\")
+fn js_string_escape(s: &str) -> String {
+    s.replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace('<', "\\u003C")
         .replace('>', "\\u003E")
-        .replace('&', "\\u0026");
+        .replace('&', "\\u0026")
+}
+
+fn render_open_html(
+    viewer_target: &str,
+    probe_url: &str,
+    status_missing_url: &str,
+    display_name: &str,
+    browser_name: &str,
+) -> Vec<u8> {
+    let target_json = js_string_escape(viewer_target);
+    let probe_json = js_string_escape(probe_url);
+    let missing_json = js_string_escape(status_missing_url);
+    let browser_label = if browser_name.trim().is_empty() {
+        "your browser"
+    } else {
+        browser_name.trim()
+    };
+    let ext_page_url = if browser_label.to_ascii_lowercase().contains("edge") {
+        "edge://extensions"
+    } else {
+        "chrome://extensions"
+    };
+    let ext_url_json = js_string_escape(ext_page_url);
     let esc_name = html_escape(display_name);
     let esc_href = html_escape(viewer_target);
+    let esc_browser = html_escape(browser_label);
+    let esc_ext_url = html_escape(ext_page_url);
     format!(
         r#"<!doctype html>
 <html lang="en">
@@ -887,30 +938,127 @@ fn render_open_html(viewer_target: &str, display_name: &str) -> Vec<u8> {
   <title>Opening {esc_name} in Kodabra Reader…</title>
   <style>
     :root {{ color-scheme: light dark; }}
+    * {{ box-sizing: border-box; }}
     body {{
       margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px;
       font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       background: Canvas; color: CanvasText;
     }}
     .card {{
-      max-width: 480px; padding: 22px 26px; border-radius: 16px;
-      border: 1px solid color-mix(in srgb, CanvasText 12%, transparent);
+      width: 100%; max-width: 480px; padding: 24px 26px; border-radius: 16px;
+      border: 1px solid color-mix(in srgb, CanvasText 14%, transparent);
       background: color-mix(in srgb, CanvasText 3%, Canvas);
+      box-shadow: 0 10px 30px color-mix(in srgb, CanvasText 8%, transparent);
     }}
-    h1 {{ margin: 0 0 6px; font-size: 16px; font-weight: 600; }}
-    p {{ margin: 0 0 10px; opacity: 0.78; word-break: break-word; }}
+    h1 {{ margin: 0 0 8px; font-size: 16px; font-weight: 600; }}
+    p {{ margin: 0 0 10px; opacity: 0.82; word-break: break-word; }}
+    ol {{ margin: 10px 0 16px; padding-left: 20px; opacity: 0.85; }}
+    li {{ margin: 4px 0; }}
     a {{ color: LinkText; }}
+    code {{
+      padding: 1px 6px; border-radius: 5px; font-size: 12.5px;
+      background: color-mix(in srgb, CanvasText 10%, transparent);
+    }}
+    .warn-pill {{
+      display: inline-block; margin-bottom: 10px; padding: 2px 9px; border-radius: 999px;
+      font-size: 11.5px; font-weight: 600;
+      color: #b45309; background: color-mix(in srgb, #f59e0b 16%, transparent);
+    }}
+    @media (prefers-color-scheme: dark) {{
+      .warn-pill {{ color: #fbbf24; background: color-mix(in srgb, #f59e0b 20%, transparent); }}
+    }}
+    .actions {{ display: flex; gap: 8px; flex-wrap: wrap; }}
+    button {{
+      appearance: none; border-radius: 8px; padding: 7px 14px; font: inherit; font-weight: 600;
+      cursor: pointer; border: 1px solid color-mix(in srgb, CanvasText 18%, transparent);
+      background: color-mix(in srgb, CanvasText 7%, Canvas); color: CanvasText;
+    }}
+    button.primary {{
+      border-color: transparent; background: #007aff; color: #fff;
+    }}
+    button:hover {{ filter: brightness(1.06); }}
   </style>
 </head>
 <body>
   <div class="card">
-    <h1>Opening in Kodabra Reader…</h1>
-    <p>{esc_name}</p>
-    <p><a id="open-link" href="{esc_href}">Open reader</a></p>
+    <div id="state-opening">
+      <h1>Opening in Kodabra Reader…</h1>
+      <p>{esc_name}</p>
+      <p><a id="open-link" href="{esc_href}">Open reader</a></p>
+    </div>
+    <div id="state-missing" hidden>
+      <span class="warn-pill">Extension unavailable</span>
+      <h1>Kodabra Reader extension is not installed</h1>
+      <p>The Kodabra Reader browser extension appears to be uninstalled or disabled in {esc_browser}.</p>
+      <ol>
+        <li>Reinstall or enable <strong>Kodabra Reader</strong> in <code>{esc_ext_url}</code>.</li>
+        <li>Or run <strong>Kodabra Reader Setup</strong> to connect another browser, or uninstall the app from <strong>Windows Settings → Apps</strong>.</li>
+      </ol>
+      <div class="actions">
+        <button id="btn-retry" class="primary" type="button">Retry</button>
+        <button id="btn-copy-ext" type="button">Copy {esc_ext_url}</button>
+      </div>
+    </div>
   </div>
   <script>
-    var url = "{target_json}";
-    setTimeout(function () {{ window.location.replace(url); }}, 45);
+    var targetUrl = "{target_json}";
+    var probeUrl = "{probe_json}";
+    var missingBeaconUrl = "{missing_json}";
+    var extPageUrl = "{ext_url_json}";
+    var openingEl = document.getElementById("state-opening");
+    var missingEl = document.getElementById("state-missing");
+    var retryBtn = document.getElementById("btn-retry");
+    var copyBtn = document.getElementById("btn-copy-ext");
+    var titlePrefix = "Kodabra Reader — Extension not installed";
+
+    function showMissing() {{
+      openingEl.hidden = true;
+      missingEl.hidden = false;
+      document.title = titlePrefix;
+      try {{
+        fetch(missingBeaconUrl, {{ mode: "no-cors", keepalive: true }}).catch(function () {{}});
+      }} catch (e) {{}}
+    }}
+
+    function runProbe() {{
+      openingEl.hidden = false;
+      missingEl.hidden = true;
+      var settled = false;
+      var img = new Image();
+      var timer = setTimeout(function () {{
+        if (settled) return;
+        settled = true;
+        showMissing();
+      }}, 1200);
+      img.onload = function () {{
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        window.location.replace(targetUrl);
+      }};
+      img.onerror = function () {{
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        showMissing();
+      }};
+      img.src = probeUrl + "?t=" + Date.now();
+    }}
+
+    if (retryBtn) {{
+      retryBtn.addEventListener("click", runProbe);
+    }}
+    if (copyBtn) {{
+      copyBtn.addEventListener("click", function () {{
+        if (navigator.clipboard && navigator.clipboard.writeText) {{
+          navigator.clipboard.writeText(extPageUrl).then(function () {{
+            copyBtn.textContent = "Copied!";
+            setTimeout(function () {{ copyBtn.textContent = "Copy " + extPageUrl; }}, 1500);
+          }}).catch(function () {{}});
+        }}
+      }});
+    }}
+    setTimeout(runProbe, 45);
   </script>
 </body>
 </html>
@@ -1034,10 +1182,18 @@ fn handle_client(mut stream: TcpStream, state: Arc<ServerState>) {
                 );
                 return;
             }
+            let probe_url = format!("chrome-extension://{}/icons/formats/pdf.png", state.ext_id);
+            let status_missing_url = format!("http://127.0.0.1:{}/kodabra-status/{}/missing", state.port, state.token);
             if segs.get(2).copied() == Some("home") {
                 state.open_hits.fetch_add(1, Ordering::Relaxed);
                 let target = format!("chrome-extension://{}/viewer/viewer.html", state.ext_id);
-                let body = render_open_html(&target, "Kodabra Reader");
+                let body = render_open_html(
+                    &target,
+                    &probe_url,
+                    &status_missing_url,
+                    "Kodabra Reader",
+                    &state.browser_name,
+                );
                 send_simple_response(&mut stream, "200 OK", "text/html; charset=utf-8", &body, origin.as_deref(), "", head_only);
                 return;
             }
@@ -1064,8 +1220,22 @@ fn handle_client(mut stream: TcpStream, state: Arc<ServerState>) {
                 encode_query_component(&http_file_url),
                 encode_query_component(&t.file_url)
             );
-            let body = render_open_html(&target, &t.file_name);
+            let body = render_open_html(
+                &target,
+                &probe_url,
+                &status_missing_url,
+                &t.file_name,
+                &state.browser_name,
+            );
             send_simple_response(&mut stream, "200 OK", "text/html; charset=utf-8", &body, origin.as_deref(), "", head_only);
+        }
+        "kodabra-status" => {
+            if segs.get(2).copied() == Some("missing") {
+                state.missing_notified.store(true, Ordering::Relaxed);
+                send_simple_response(&mut stream, "204 No Content", "text/plain", b"", origin.as_deref(), "", head_only);
+            } else {
+                send_simple_response(&mut stream, "404 Not Found", "text/plain", b"Not Found", origin.as_deref(), "", head_only);
+            }
         }
         "kodabra-file" => {
             let Some(idx) = segs.get(2).and_then(|s| s.parse::<usize>().ok()) else {
@@ -1136,7 +1306,11 @@ fn handle_client(mut stream: TcpStream, state: Arc<ServerState>) {
     }
 }
 
-fn spawn_loopback_server(ext_id: String, raw_paths: &[String]) -> Option<(TcpListener, Arc<ServerState>)> {
+fn spawn_loopback_server(
+    ext_id: String,
+    browser_name: String,
+    raw_paths: &[String],
+) -> Option<(TcpListener, Arc<ServerState>)> {
     let listener = TcpListener::bind("127.0.0.1:0").ok()?;
     let port = listener.local_addr().ok()?.port();
     let _ = listener.set_nonblocking(true);
@@ -1176,11 +1350,13 @@ fn spawn_loopback_server(ext_id: String, raw_paths: &[String]) -> Option<(TcpLis
         token: generate_token(),
         port,
         ext_id,
+        browser_name,
         targets,
         open_hits: AtomicUsize::new(0),
         file_hits: AtomicUsize::new(0),
         dir_hits: AtomicUsize::new(0),
         active_transfers: AtomicUsize::new(0),
+        missing_notified: AtomicBool::new(false),
         started_at: Instant::now(),
         last_activity_ms: AtomicU64::new(0),
     });
@@ -1426,11 +1602,111 @@ fn handle_read_asset(req_json: &str) -> Result<(String, String), String> {
     Ok((mime, base64_encode(&bytes)))
 }
 
+fn detect_supported_doc_format(filename: &str) -> Option<&'static str> {
+    let clean = filename.trim().to_ascii_lowercase();
+    if clean.is_empty() {
+        return None;
+    }
+    if clean.ends_with(".fb2.zip") {
+        return Some("fb2");
+    }
+    let ext = Path::new(&clean).extension()?.to_str()?;
+    match ext {
+        "pdf" => Some("pdf"),
+        "epub" => Some("epub"),
+        "mobi" | "prc" | "azw" => Some("mobi"),
+        "fb2" | "fbz" => Some("fb2"),
+        "cbz" => Some("cbz"),
+        "cbr" | "cb7" => Some("cbr"),
+        "md" | "markdown" | "mdown" | "mkd" | "mkdn" => Some("md"),
+        "txt" => Some("txt"),
+        _ => None,
+    }
+}
+
+fn handle_list_dir(req_json: &str) -> Result<String, String> {
+    let dir_raw = extract_json_string_field(req_json, "dir")
+        .ok_or_else(|| "Missing dir".to_string())?;
+    let dir_path = file_url_or_path_to_path(&dir_raw)
+        .ok_or_else(|| "Invalid folder path".to_string())?;
+    if !dir_path.exists() {
+        return Err("Folder does not exist".to_string());
+    }
+    if !dir_path.is_dir() {
+        return Err("Path is not a folder".to_string());
+    }
+    let rd = fs::read_dir(&dir_path)
+        .map_err(|_| "Could not read folder".to_string())?;
+    let dir_url_raw = path_to_file_url(&dir_path.to_string_lossy());
+    let dir_url = dir_url_raw.trim_end_matches('/');
+
+    let mut out = String::with_capacity(1024);
+    out.push_str(r#"{"ok":true,"dirUrl":""#);
+    out.push_str(&json_escape(dir_url));
+    out.push_str(r#"","entries":["#);
+
+    let mut first = true;
+    for item in rd.flatten() {
+        if out.len() > 900 * 1024 {
+            break;
+        }
+        let name = item.file_name().to_string_lossy().into_owned();
+        if name.is_empty() || name.starts_with('.') {
+            continue;
+        }
+        let meta = match fs::metadata(item.path()) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        let file_url = path_to_file_url(&item.path().to_string_lossy());
+        if meta.is_dir() {
+            if !first {
+                out.push(',');
+            }
+            first = false;
+            out.push_str(&format!(
+                r#"{{"name":"{}","kind":"directory","fileUrl":"{}"}}"#,
+                json_escape(&name),
+                json_escape(file_url.trim_end_matches('/'))
+            ));
+        } else if meta.is_file() {
+            let Some(fmt) = detect_supported_doc_format(&name) else {
+                continue;
+            };
+            let size = meta.len();
+            let last_modified = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            if !first {
+                out.push(',');
+            }
+            first = false;
+            out.push_str(&format!(
+                r#"{{"name":"{}","kind":"file","format":"{}","size":{},"lastModified":{},"fileUrl":"{}"}}"#,
+                json_escape(&name),
+                fmt,
+                size,
+                last_modified,
+                json_escape(&file_url)
+            ));
+        }
+    }
+    out.push_str("]}");
+    Ok(out)
+}
+
 fn handle_native_message<F: FnOnce() -> Result<(), String>>(req_json: &str, cfg: &Config, uninstall_fn: F) -> String {
     let cmd = extract_json_string_field(req_json, "cmd").unwrap_or_else(|| "status".to_string());
     match cmd.as_str() {
         "uninstall" => match uninstall_fn() {
             Ok(()) => r#"{"ok":true,"uninstalling":true}"#.to_string(),
+            Err(e) => format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e)),
+        },
+        "list_dir" => match handle_list_dir(req_json) {
+            Ok(json) => json,
             Err(e) => format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e)),
         },
         "read_asset" => match handle_read_asset(req_json) {
@@ -1517,8 +1793,17 @@ fn main() {
 
     let cfg = read_config();
     let ext_id = cfg.extension_id.clone().unwrap_or_default();
+    let browser_name = cfg.browser_name.clone().unwrap_or_default();
 
-    let Some((listener, state)) = spawn_loopback_server(ext_id, &file_args) else {
+    if ext_id.is_empty() && !verify_open {
+        show_warning_dialog(
+            "Kodabra Reader",
+            "The Kodabra Reader browser extension is not installed or configured.\n\nInstall the Kodabra Reader extension in your browser, then run Kodabra Reader Setup to reconnect it, or uninstall Kodabra Reader from Windows Settings \u{2192} Apps.",
+        );
+        return;
+    }
+
+    let Some((listener, state)) = spawn_loopback_server(ext_id, browser_name, &file_args) else {
         return;
     };
 
@@ -1544,6 +1829,14 @@ fn main() {
         if launch_urls.len() > 1 {
             thread::sleep(Duration::from_millis(180));
         }
+    }
+
+    if method_used == "none" && !verify_open {
+        show_warning_dialog(
+            "Kodabra Reader",
+            "Could not launch your configured browser for Kodabra Reader.\n\nMake sure the browser is installed, or run Kodabra Reader Setup to choose another browser.",
+        );
+        return;
     }
 
     if verify_open {
@@ -1591,7 +1884,13 @@ fn main() {
         let active = state.active_transfers.load(Ordering::Relaxed);
 
         if active == 0 {
-            if state.all_targets_served() {
+            if state.missing_notified.load(Ordering::Relaxed) {
+                let last_ms = state.last_activity_ms.load(Ordering::Relaxed);
+                let idle = Duration::from_millis((elapsed.as_millis() as u64).saturating_sub(last_ms));
+                if idle >= Duration::from_millis(1500) {
+                    break;
+                }
+            } else if state.all_targets_served() {
                 let last_ms = state.last_activity_ms.load(Ordering::Relaxed);
                 let idle = Duration::from_millis((elapsed.as_millis() as u64).saturating_sub(last_ms));
                 if idle >= idle_grace {
@@ -1647,7 +1946,7 @@ mod tests {
         fs::write(&img_path, b"\x89PNG\r\n\x1a\nFAKEPNG").unwrap();
 
         let args = vec![md_path.to_string_lossy().to_string()];
-        let (listener, state) = spawn_loopback_server("ext123".to_string(), &args).unwrap();
+        let (listener, state) = spawn_loopback_server("ext123".to_string(), "Dia".to_string(), &args).unwrap();
         let port = state.port;
         let tok = state.token.clone();
 
@@ -1730,7 +2029,7 @@ mod tests {
         fs::write(&big_path, &payload).unwrap();
 
         let args = vec![big_path.to_string_lossy().to_string()];
-        let (listener, state) = spawn_loopback_server("ext123".to_string(), &args).unwrap();
+        let (listener, state) = spawn_loopback_server("ext123".to_string(), "Dia".to_string(), &args).unwrap();
         let port = state.port;
         let tok = state.token.clone();
 
@@ -1833,5 +2132,91 @@ mod tests {
         assert!(nonimg_resp.contains(r#""ok":false"#), "nonimg_resp={}", nonimg_resp);
 
         let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_handle_list_dir_filters_and_encodes() {
+        let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let tmp_dir = env::temp_dir().join(format!("kodabra_list_dir_{}", unique));
+        fs::create_dir_all(tmp_dir.join("Sub Folder")).unwrap();
+        fs::create_dir_all(tmp_dir.join(".hidden_dir")).unwrap();
+        fs::write(tmp_dir.join("book #1.epub"), b"EPUB").unwrap();
+        fs::write(tmp_dir.join("novel.fb2.zip"), b"FB2ZIP").unwrap();
+        fs::write(tmp_dir.join(".hidden.md"), b"# hidden").unwrap();
+        fs::write(tmp_dir.join("cover.jpg"), b"JPEG").unwrap();
+
+        let dir_url = path_to_file_url(&tmp_dir.to_string_lossy());
+        let cfg = Config::default();
+        let req = format!(
+            r#"{{"cmd":"list_dir","dir":"{}"}}"#,
+            json_escape(&dir_url)
+        );
+        let resp = handle_native_message(&req, &cfg, || Ok(()));
+        assert!(resp.contains(r#""ok":true"#), "resp={}", resp);
+        assert!(resp.contains(r#""entries":["#), "resp={}", resp);
+        assert!(resp.contains(r#""name":"Sub Folder","kind":"directory""#), "resp={}", resp);
+        assert!(resp.contains(r#""name":"book #1.epub","kind":"file","format":"epub""#), "resp={}", resp);
+        assert!(resp.contains(r#""name":"novel.fb2.zip","kind":"file","format":"fb2""#), "resp={}", resp);
+        assert!(resp.contains("book%20%231.epub"), "resp={}", resp);
+        assert!(!resp.contains(".hidden_dir"), "resp={}", resp);
+        assert!(!resp.contains(".hidden.md"), "resp={}", resp);
+        assert!(!resp.contains("cover.jpg"), "resp={}", resp);
+
+        let missing_req = format!(
+            r#"{{"cmd":"list_dir","dir":"{}"}}"#,
+            json_escape(&tmp_dir.join("does_not_exist").to_string_lossy())
+        );
+        let missing_resp = handle_native_message(&missing_req, &cfg, || Ok(()));
+        assert!(missing_resp.contains(r#""ok":false"#), "missing_resp={}", missing_resp);
+        assert!(missing_resp.contains("Folder does not exist"), "missing_resp={}", missing_resp);
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn open_html_and_missing_status_endpoint_work() {
+        let html_bytes = render_open_html(
+            "chrome-extension://ext123/viewer/viewer.html",
+            "chrome-extension://ext123/icons/formats/pdf.png",
+            "http://127.0.0.1:4567/kodabra-status/tok99/missing",
+            "Kodabra Reader",
+            "Dia",
+        );
+        let html = String::from_utf8(html_bytes).unwrap();
+        assert!(html.contains("chrome-extension://ext123/icons/formats/pdf.png"));
+        assert!(html.contains("Kodabra Reader extension is not installed"));
+        assert!(html.contains("uninstalled or disabled in Dia"));
+        assert!(html.contains("http://127.0.0.1:4567/kodabra-status/tok99/missing"));
+
+        let (listener, state) = spawn_loopback_server("ext123".to_string(), "Dia".to_string(), &[]).unwrap();
+        let port = state.port;
+        let tok = state.token.clone();
+
+        let srv_state = Arc::clone(&state);
+        let done = Arc::new(AtomicBool::new(false));
+        let srv_done = Arc::clone(&done);
+        let handle = thread::spawn(move || {
+            while !srv_done.load(Ordering::Relaxed) {
+                accept_pending(&listener, &srv_state);
+                thread::sleep(Duration::from_millis(10));
+            }
+        });
+
+        let bad_resp = http_roundtrip(
+            port,
+            &format!("GET /kodabra-status/wrongtoken/missing HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", port),
+        );
+        assert!(bad_resp.starts_with("HTTP/1.1 403 Forbidden"), "bad_resp={}", bad_resp);
+        assert!(!state.missing_notified.load(Ordering::Relaxed));
+
+        let ok_resp = http_roundtrip(
+            port,
+            &format!("GET /kodabra-status/{}/missing HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", tok, port),
+        );
+        assert!(ok_resp.starts_with("HTTP/1.1 204 No Content"), "ok_resp={}", ok_resp);
+        assert!(state.missing_notified.load(Ordering::Relaxed));
+
+        done.store(true, Ordering::Relaxed);
+        let _ = handle.join();
     }
 }

@@ -3,7 +3,10 @@
 #include "../kodabra-thumb/zip_reader.h"
 
 #include <windows.h>
+#include <emptyvc.h>
+#include <knownfolders.h>
 #include <shlobj.h>
+#include <shobjidl.h>
 #include <shlwapi.h>
 
 #include <algorithm>
@@ -388,7 +391,43 @@ void ClearMuiCacheEntries() {
   RegCloseKey(hk);
 }
 
+void PurgeWindowsThumbnailCache() {
+  HRESULT co_hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  bool need_uninit = SUCCEEDED(co_hr);
+  if (co_hr == S_OK || co_hr == S_FALSE || co_hr == RPC_E_CHANGED_MODE) {
+    constexpr CLSID kClsidThumbCache = {
+        0x889900c3, 0x59f3, 0x4c2f, {0xae, 0x21, 0xa4, 0x09, 0xea, 0x01, 0xe6, 0x05}};
+    HKEY hk = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                      L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VolumeCaches\\Thumbnail Cache",
+                      0, KEY_READ, &hk) == ERROR_SUCCESS && hk) {
+      IEmptyVolumeCache2* cache = nullptr;
+      if (SUCCEEDED(CoCreateInstance(kClsidThumbCache, nullptr, CLSCTX_INPROC_SERVER,
+                                     IID_IEmptyVolumeCache2, reinterpret_cast<void**>(&cache))) && cache) {
+        LPWSTR disp_name = nullptr;
+        LPWSTR desc = nullptr;
+        LPWSTR btn_text = nullptr;
+        DWORD flags = EVCF_ENABLEBYDEFAULT | EVCF_OUTOFDISKSPACE;
+        if (SUCCEEDED(cache->InitializeEx(hk, L"C:\\", nullptr, &disp_name, &desc, &btn_text, &flags))) {
+          DWORDLONG space_used = 0;
+          cache->GetSpaceUsed(&space_used, nullptr);
+          cache->Purge(space_used > 0 ? space_used : static_cast<DWORDLONG>(-1), nullptr);
+          DWORD pdw_flags = 0;
+          cache->Deactivate(&pdw_flags);
+        }
+        if (disp_name) CoTaskMemFree(disp_name);
+        if (desc) CoTaskMemFree(desc);
+        if (btn_text) CoTaskMemFree(btn_text);
+        cache->Release();
+      }
+      RegCloseKey(hk);
+    }
+  }
+  if (need_uninit) CoUninitialize();
+}
+
 void NotifyShellAndRefreshIcons() {
+  PurgeWindowsThumbnailCache();
   SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
 }
 
@@ -763,6 +802,9 @@ OperationResult InstallCompanion(const BrowserInfo* chosen_browser,
       if (f.thumb) {
         RegSetSz(HKEY_CURRENT_USER, ekey, L"TypeOverlay", L"");
         RegSetSz(HKEY_CURRENT_USER, ekey + L"\\ShellEx\\" + kThumbGuid, nullptr, kClsidThumb);
+        std::wstring sfa_key = std::wstring(L"Software\\Classes\\SystemFileAssociations\\") + ext;
+        RegSetSz(HKEY_CURRENT_USER, sfa_key, L"TypeOverlay", L"");
+        RegSetSz(HKEY_CURRENT_USER, sfa_key + L"\\ShellEx\\" + kThumbGuid, nullptr, kClsidThumb);
       }
       RegSetSz(HKEY_CURRENT_USER, ekey + L"\\OpenWithProgids", f.prog_id, L"");
       RegSetSz(HKEY_CURRENT_USER, cap_key + L"\\FileAssociations", ext, f.prog_id);
@@ -797,7 +839,7 @@ OperationResult InstallCompanion(const BrowserInfo* chosen_browser,
   RegSetSz(HKEY_CURRENT_USER, uninst_key, L"DisplayName", L"Kodabra Reader");
   RegSetSz(HKEY_CURRENT_USER, uninst_key, L"DisplayIcon", (icons_dir / L"kodabra.ico").wstring());
   RegSetSz(HKEY_CURRENT_USER, uninst_key, L"DisplayVersion", L"1.0.0");
-  RegSetSz(HKEY_CURRENT_USER, uninst_key, L"Publisher", L"mthlpbs");
+  RegSetSz(HKEY_CURRENT_USER, uninst_key, L"Publisher", L"MHL Labs");
   RegSetSz(HKEY_CURRENT_USER, uninst_key, L"URLInfoAbout", L"https://github.com/mthlpbs/Kodabra-Reader");
   RegSetSz(HKEY_CURRENT_USER, uninst_key, L"HelpLink", L"https://github.com/mthlpbs/Kodabra-Reader");
   RegSetSz(HKEY_CURRENT_USER, uninst_key, L"InstallLocation", install_dir.wstring());
@@ -807,10 +849,26 @@ OperationResult InstallCompanion(const BrowserInfo* chosen_browser,
   RegSetDword(HKEY_CURRENT_USER, uninst_key, L"NoRepair", 1);
   RegSetDword(HKEY_CURRENT_USER, uninst_key, L"EstimatedSize", 2500);
 
+  CreateWindowsShortcut(
+      GetStartMenuShortcutPath(),
+      open_exe.wstring(),
+      install_dir.wstring(),
+      (icons_dir / L"kodabra.ico").wstring(),
+      L"Kodabra Reader");
+
   report(94, L"Refreshing Windows Explorer icon & thumbnail cache…");
   NotifyShellAndRefreshIcons();
-  report(100, L"Kodabra Reader installed for " + browser_name + L".");
-  return { true, L"Installed cleanly for " + browser_name + L"." };
+  std::wstring pt_note;
+  std::wstring pt_path = GetEnvVar(L"LOCALAPPDATA");
+  if (!pt_path.empty()) {
+    std::string pt_json = ReadWholeFile(
+        fs::path(pt_path) / L"Microsoft\\PowerToys\\File Explorer\\settings.json", 1024 * 1024);
+    if (IsPowerToysPdfThumbEnabled(pt_json)) {
+      pt_note = L" Note: Turn off 'PDF (.pdf) thumbnails' in PowerToys \u2192 File Explorer Add-ons so it doesn't override Kodabra's PDF badge.";
+    }
+  }
+  report(100, L"Kodabra Reader installed for " + browser_name + L"." + pt_note);
+  return { true, L"Installed cleanly for " + browser_name + L"." + pt_note };
 }
 
 OperationResult UninstallCompanion(const ProgressFn& on_progress) {
@@ -849,6 +907,17 @@ OperationResult UninstallCompanion(const ProgressFn& on_progress) {
     if (ToLowerWide(val) == ToLowerWide(kClsidThumb)) {
       RegDeleteTreeW(HKEY_CURRENT_USER, sh_key.c_str());
     }
+    std::wstring sfa_key = std::wstring(L"Software\\Classes\\SystemFileAssociations\\") + ext;
+    HKEY hk_sfa = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, sfa_key.c_str(), 0, KEY_SET_VALUE, &hk_sfa) == ERROR_SUCCESS && hk_sfa) {
+      RegDeleteValueW(hk_sfa, L"TypeOverlay");
+      RegCloseKey(hk_sfa);
+    }
+    std::wstring sfa_sh_key = sfa_key + L"\\ShellEx\\" + kThumbGuid;
+    std::wstring sfa_val = RegReadSz(HKEY_CURRENT_USER, sfa_sh_key, nullptr);
+    if (ToLowerWide(sfa_val) == ToLowerWide(kClsidThumb)) {
+      RegDeleteTreeW(HKEY_CURRENT_USER, sfa_sh_key.c_str());
+    }
   }
 
   report(45, L"Removing Native Messaging and Installed Apps registration…");
@@ -877,6 +946,13 @@ OperationResult UninstallCompanion(const ProgressFn& on_progress) {
   NotifyShellAndRefreshIcons();
 
   report(90, L"Cleaning up Kodabra Reader files…");
+  {
+    std::wstring lnk = GetStartMenuShortcutPath();
+    if (!lnk.empty()) {
+      std::error_code ec;
+      fs::remove(fs::path(lnk), ec);
+    }
+  }
   std::wstring dir_str = GetInstallDir();
   if (!dir_str.empty()) {
     fs::path dir(dir_str);
@@ -925,6 +1001,113 @@ std::vector<IcoFrameInfo> InspectIcoFile(const std::wstring& ico_path) {
     out.push_back(f);
   }
   return out;
+}
+
+bool IsPowerToysPdfThumbEnabled(const std::string& settings_json) {
+  if (settings_json.empty()) return false;
+  size_t key_pos = settings_json.find("\"pdf-thumbnail-toggle-setting\"");
+  if (key_pos == std::string::npos) return false;
+  size_t col = SkipJsonWhitespace(settings_json, key_pos + 30);
+  if (col >= settings_json.size() || settings_json[col] != ':') return false;
+  size_t obj_start = SkipJsonWhitespace(settings_json, col + 1);
+  if (obj_start >= settings_json.size() || settings_json[obj_start] != '{') return false;
+
+  int depth = 0;
+  bool in_str = false;
+  size_t obj_end = obj_start;
+  for (size_t i = obj_start; i < settings_json.size(); ++i) {
+    char c = settings_json[i];
+    if (in_str) {
+      if (c == '\\') {
+        ++i;
+      } else if (c == '"') {
+        in_str = false;
+      }
+      continue;
+    }
+    if (c == '"') {
+      in_str = true;
+    } else if (c == '{') {
+      ++depth;
+    } else if (c == '}') {
+      --depth;
+      if (depth == 0) {
+        obj_end = i + 1;
+        break;
+      }
+    }
+  }
+  if (obj_end <= obj_start) return false;
+
+  std::string slice = settings_json.substr(obj_start, obj_end - obj_start);
+  size_t v_pos = slice.find("\"value\"");
+  if (v_pos == std::string::npos) return false;
+  size_t v_col = SkipJsonWhitespace(slice, v_pos + 7);
+  if (v_col >= slice.size() || slice[v_col] != ':') return false;
+  size_t val_pos = SkipJsonWhitespace(slice, v_col + 1);
+  if (val_pos + 4 > slice.size()) return false;
+  if (slice.compare(val_pos, 4, "true") != 0) return false;
+  if (val_pos + 4 < slice.size()) {
+    unsigned char next = static_cast<unsigned char>(slice[val_pos + 4]);
+    if (std::isalnum(next) || next == '_') return false;
+  }
+  return true;
+}
+
+std::wstring GetStartMenuShortcutPath() {
+  PWSTR prog_dir = nullptr;
+  std::wstring base;
+  if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Programs, KF_FLAG_CREATE, nullptr, &prog_dir)) && prog_dir) {
+    base.assign(prog_dir);
+  }
+  if (prog_dir) CoTaskMemFree(prog_dir);
+  if (base.empty()) {
+    std::wstring roam = GetEnvVar(L"APPDATA");
+    if (roam.empty()) return {};
+    base = (fs::path(roam) / L"Microsoft\\Windows\\Start Menu\\Programs").wstring();
+  }
+  return (fs::path(base) / L"Kodabra Reader.lnk").wstring();
+}
+
+bool CreateWindowsShortcut(const std::wstring& lnk_path,
+                           const std::wstring& target_exe,
+                           const std::wstring& work_dir,
+                           const std::wstring& icon_path,
+                           const std::wstring& description) {
+  if (lnk_path.empty() || target_exe.empty()) return false;
+  std::error_code ec;
+  fs::path p(lnk_path);
+  if (p.has_parent_path()) {
+    fs::create_directories(p.parent_path(), ec);
+  }
+
+  HRESULT co_hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  bool need_uninit = SUCCEEDED(co_hr);
+  if (co_hr != S_OK && co_hr != S_FALSE && co_hr != RPC_E_CHANGED_MODE) {
+    return false;
+  }
+
+  bool ok = false;
+  IShellLinkW* psl = nullptr;
+  if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                 IID_IShellLinkW, reinterpret_cast<void**>(&psl))) && psl) {
+    psl->SetPath(target_exe.c_str());
+    if (!work_dir.empty()) psl->SetWorkingDirectory(work_dir.c_str());
+    if (!icon_path.empty()) psl->SetIconLocation(icon_path.c_str(), 0);
+    if (!description.empty()) psl->SetDescription(description.c_str());
+
+    IPersistFile* ppf = nullptr;
+    if (SUCCEEDED(psl->QueryInterface(IID_IPersistFile, reinterpret_cast<void**>(&ppf))) && ppf) {
+      if (SUCCEEDED(ppf->Save(lnk_path.c_str(), TRUE))) {
+        ok = true;
+      }
+      ppf->Release();
+    }
+    psl->Release();
+  }
+
+  if (need_uninit) CoUninitialize();
+  return ok;
 }
 
 }  // namespace kodabra_setup

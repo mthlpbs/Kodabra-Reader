@@ -152,29 +152,38 @@ int main() {
     }
   }
 
-  // 5. Verify PDF page-1 + corner badge rendering from an explicit STA thread (matching Explorer dllhost.exe)
+  // 5. Verify PDF page-1 + corner badge rendering (including leading bytes before %PDF-)
+  //    from an explicit STA thread (matching Explorer dllhost.exe), and verify red PDF badge pixels.
   {
-    std::string pdf = "%PDF-1.4\n";
+    std::string body = "%PDF-1.4\n";
     std::vector<size_t> offs(5, 0);
-    offs[1] = pdf.size();
-    pdf += "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n";
-    offs[2] = pdf.size();
-    pdf += "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n";
-    offs[3] = pdf.size();
-    pdf += "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 280] /Contents 4 0 R >>\nendobj\n";
-    offs[4] = pdf.size();
-    pdf += "4 0 obj\n<< /Length 21 >>\nstream\n1 0 0 rg 10 10 180 260 re f\nendstream\nendobj\n";
-    size_t xref_pos = pdf.size();
+    offs[1] = body.size();
+    body += "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n";
+    offs[2] = body.size();
+    body += "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n";
+    offs[3] = body.size();
+    body += "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 280] /Contents 4 0 R >>\nendobj\n";
+    offs[4] = body.size();
+    // Draw a cool blue rectangle so only the PDF format corner badge contributes red pixels.
+    body += "4 0 obj\n<< /Length 33 >>\nstream\n0.1 0.3 0.8 rg 10 10 180 260 re f\nendstream\nendobj\n";
+    size_t xref_pos = body.size();
     char xref_buf[256]{};
     std::snprintf(xref_buf, sizeof(xref_buf),
                   "xref\n0 5\n0000000000 65535 f \n%010zu 00000 n \n%010zu 00000 n \n%010zu 00000 n \n%010zu 00000 n \n",
                   offs[1], offs[2], offs[3], offs[4]);
-    pdf += xref_buf;
+    body += xref_buf;
     std::snprintf(xref_buf, sizeof(xref_buf),
                   "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n", xref_pos);
-    pdf += xref_buf;
+    body += xref_buf;
+
+    // Include UTF-8 BOM + whitespace prefix (valid PDF header offset within 1024 bytes)
+    std::string pdf = std::string("\xEF\xBB\xBF\r\n   ") + body;
+    auto fmt = kodabra_thumb::DetectFormat(
+        reinterpret_cast<const uint8_t*>(pdf.data()), pdf.size(), "");
+    assert(fmt.has_value() && *fmt == kodabra_thumb::FormatKind::Pdf);
 
     bool sta_ok = false;
+    bool saw_red_badge = false;
     std::thread sta_thr([&]() {
       HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
       assert(SUCCEEDED(hr));
@@ -182,15 +191,31 @@ int main() {
       sta_ok = kodabra_thumb::RenderThumbnailHBitmap(
           reinterpret_cast<const uint8_t*>(pdf.data()), pdf.size(), ".pdf", 256u, &hbmp);
       assert(sta_ok && hbmp != nullptr);
-      BITMAP bm{};
-      assert(GetObjectW(hbmp, sizeof(bm), &bm) > 0);
-      assert(bm.bmBitsPixel == 32);
-      assert(bm.bmWidth > 64 && bm.bmHeight > 64);
+      DIBSECTION ds{};
+      assert(GetObjectW(hbmp, sizeof(ds), &ds) > 0);
+      assert(ds.dsBm.bmBitsPixel == 32);
+      assert(ds.dsBm.bmWidth > 64 && ds.dsBm.bmHeight > 64);
+      assert(ds.dsBm.bmBits != nullptr);
+      const uint8_t* px = static_cast<const uint8_t*>(ds.dsBm.bmBits);
+      const int w = ds.dsBm.bmWidth;
+      const int h = ds.dsBm.bmHeight;
+      for (int y = h / 2; y < h; ++y) {
+        for (int x = w / 2; x < w; ++x) {
+          const uint8_t* p = px + (static_cast<size_t>(y) * w + x) * 4;
+          uint8_t b = p[0], g = p[1], r = p[2];
+          if (r > 160 && r > g + 40 && r > b + 40) {
+            saw_red_badge = true;
+            break;
+          }
+        }
+        if (saw_red_badge) break;
+      }
       DeleteObject(hbmp);
       CoUninitialize();
     });
     sta_thr.join();
     assert(sta_ok);
+    assert(saw_red_badge);
   }
 
   std::cout << "kodabra-thumb C++ tests passed (5/5)." << std::endl;

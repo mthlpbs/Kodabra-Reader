@@ -346,8 +346,19 @@ std::optional<FormatKind> FormatFromExtension(std::string_view ext) {
   return std::nullopt;
 }
 
+std::optional<size_t> FindPdfHeaderOffset(const uint8_t* bytes, size_t len) {
+  if (!bytes || len < 5) return std::nullopt;
+  size_t limit = std::min<size_t>(len, 1024);
+  for (size_t i = 0; i + 5 <= limit; ++i) {
+    if (std::memcmp(bytes + i, "%PDF-", 5) == 0) {
+      return i;
+    }
+  }
+  return std::nullopt;
+}
+
 std::optional<FormatKind> DetectFormat(const uint8_t* bytes, size_t len, std::string_view hint_ext) {
-  if (bytes && len >= 5 && std::memcmp(bytes, "%PDF-", 5) == 0) {
+  if (FindPdfHeaderOffset(bytes, len).has_value()) {
     return FormatKind::Pdf;
   }
   if (bytes && len > 68 && (std::memcmp(bytes + 60, "BOOKMOBI", 8) == 0 || std::memcmp(bytes + 60, "TEXtREAd", 8) == 0)) {
@@ -509,7 +520,10 @@ bool ExtractCbzCover(const uint8_t* bytes, size_t len, std::vector<uint8_t>& out
 
 bool RenderPdfPage1(const uint8_t* bytes, size_t len, uint32_t max_size, std::vector<uint8_t>& out_png) {
   out_png.clear();
-  if (!bytes || len < 5 || std::memcmp(bytes, "%PDF-", 5) != 0) return false;
+  auto header_off = FindPdfHeaderOffset(bytes, len);
+  if (!header_off) return false;
+  const uint8_t* pdf_start = bytes + *header_off;
+  const uint8_t* pdf_end = bytes + len;
 
   // Explorer/dllhost calls IThumbnailProvider on an STA thread where C++/WinRT async .get()
   // throws E_ILLEGAL_METHOD_CALL. Run the WinRT PDF render inside a dedicated MTA worker thread.
@@ -531,7 +545,7 @@ bool RenderPdfPage1(const uint8_t* bytes, size_t len, uint32_t max_size, std::ve
       {
         auto out_stream = mem.GetOutputStreamAt(0);
         DataWriter writer(out_stream);
-        writer.WriteBytes(winrt::array_view<const uint8_t>(bytes, bytes + len));
+        writer.WriteBytes(winrt::array_view<const uint8_t>(pdf_start, pdf_end));
         writer.StoreAsync().get();
         writer.FlushAsync().get();
         writer.DetachStream();
