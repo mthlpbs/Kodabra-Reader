@@ -1,12 +1,12 @@
 import { openInkwellDb, readLocalFolderByUrl, THUMBS } from '../shared/folders.js';
 import { detectSupportedFormat, isSupportedDocumentName } from '../shared/folder-filter.js';
-import { thumbCacheKey, pickComicCoverName, pickEpubCoverHref } from './thumb-helpers.js';
+import { thumbCacheKey, pickComicCoverName, pickEpubCoverHref, extractMobiCoverBytes, extractCbrStoredCoverBytes } from './thumb-helpers.js';
 
 const MAX_BYTES = 150 * 1024 * 1024;
 const MAX_WIDTH = 220;
 const MAX_CONCURRENT = 2;
 const MAX_IDB_ENTRIES = 400;
-const NO_THUMB_FORMATS = new Set(['md', 'txt', 'cbr', 'mobi']);
+const NO_THUMB_FORMATS = new Set(['md', 'txt']);
 
 const memCache = new Map();
 const inflight = new Map();
@@ -181,26 +181,43 @@ async function extractFb2Cover(file, fileName = '') {
     xmlText = await file.text();
   }
   if (!xmlText) return '';
+  const decodeBin = (b64Text) => {
+    const b64 = String(b64Text || '').replace(/\s+/g, '');
+    const raw = atob(b64);
+    const bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    return shrinkBlobToJpeg(new Blob([bytes]));
+  };
+  const bins = [...xmlText.matchAll(/<binary\b([^>]*)>([\s\S]*?)<\/binary>/gi)];
   const coverBlock = xmlText.match(/<coverpage\b[^>]*>([\s\S]*?)<\/coverpage>/i)?.[1];
-  if (!coverBlock) return '';
-  const hrefMatch = coverBlock.match(/href\s*=\s*(?:"([^"]+)"|'([^']+)')/i);
+  const hrefMatch = coverBlock?.match(/href\s*=\s*(?:"([^"]+)"|'([^']+)')/i);
   const ref = (hrefMatch ? (hrefMatch[1] || hrefMatch[2]) : '').replace(/^#/, '');
-  if (!ref) return '';
-  const binRe = /<binary\b([^>]*)>([\s\S]*?)<\/binary>/gi;
-  let m;
-  while ((m = binRe.exec(xmlText)) !== null) {
-    const attrs = m[1] || '';
-    const idMatch = attrs.match(/\bid\s*=\s*(?:"([^"]+)"|'([^']+)')/i);
-    const binId = idMatch ? (idMatch[1] || idMatch[2]) : '';
-    if (binId === ref) {
-      const b64 = m[2].replace(/\s+/g, '');
-      const raw = atob(b64);
-      const bytes = new Uint8Array(raw.length);
-      for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-      return shrinkBlobToJpeg(new Blob([bytes]));
+  if (ref) {
+    for (const m of bins) {
+      const attrs = m[1] || '';
+      const idMatch = attrs.match(/\bid\s*=\s*(?:"([^"]+)"|'([^']+)')/i);
+      const binId = idMatch ? (idMatch[1] || idMatch[2]) : '';
+      if (binId === ref) return decodeBin(m[2]);
     }
   }
+  for (const m of bins) {
+    try { return await decodeBin(m[2]); } catch { /* skip bad binary */ }
+  }
   return '';
+}
+
+async function extractMobiCover(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const cov = extractMobiCoverBytes(bytes);
+  return cov ? shrinkBlobToJpeg(new Blob([cov])) : '';
+}
+
+async function extractCbrCover(file) {
+  const head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+  if (head[0] === 0x50 && head[1] === 0x4b) return extractCbzCover(file);
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const cov = extractCbrStoredCoverBytes(bytes);
+  return cov ? shrinkBlobToJpeg(new Blob([cov])) : '';
 }
 
 async function extractPdfCover(file) {
@@ -252,7 +269,7 @@ async function readEntryBlob(entry, signal) {
   return null;
 }
 
-export async function getOrExtractThumb(entry, { libraryItems = [], signal } = {}) {
+export async function getOrExtractThumb(entry, { libraryItems = [], signal, readFile } = {}) {
   if (!entry) return '';
   const key = thumbCacheKey(entry);
   if (memCache.has(key)) return memCache.get(key);
@@ -271,7 +288,7 @@ export async function getOrExtractThumb(entry, { libraryItems = [], signal } = {
   }
 
   const fmt = entry.format || detectSupportedFormat(entry.name);
-  if (!fmt || NO_THUMB_FORMATS.has(fmt) || (entry.size && entry.size > MAX_BYTES) || (!entry.fileUrl && !entry.handle)) {
+  if (!fmt || NO_THUMB_FORMATS.has(fmt) || (entry.size && entry.size > MAX_BYTES) || (!entry.fileUrl && !entry.handle && !readFile)) {
     memCache.set(key, '');
     return '';
   }
@@ -280,7 +297,7 @@ export async function getOrExtractThumb(entry, { libraryItems = [], signal } = {
 
   const promise = runLimited(async () => {
     if (signal?.aborted) return undefined;
-    const file = await readEntryBlob(entry, signal);
+    const file = await (readFile ? readFile() : readEntryBlob(entry, signal));
     if (signal?.aborted || !file) return undefined;
     if (file.size > MAX_BYTES) {
       memCache.set(key, '');
@@ -291,6 +308,8 @@ export async function getOrExtractThumb(entry, { libraryItems = [], signal } = {
     try {
       if (fmt === 'epub') cover = await extractEpubCover(file);
       else if (fmt === 'cbz') cover = await extractCbzCover(file);
+      else if (fmt === 'cbr') cover = await extractCbrCover(file);
+      else if (fmt === 'mobi') cover = await extractMobiCover(file);
       else if (fmt === 'fb2') cover = await extractFb2Cover(file, entry.name);
       else if (fmt === 'pdf') cover = await extractPdfCover(file);
     } catch {

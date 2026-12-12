@@ -10,11 +10,6 @@ const MARKS = {
   Google: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.4h6.5a5.5 5.5 0 0 1-2.4 3.6v3h3.9c2.3-2.1 3.5-5.2 3.5-8.7z"/><path fill="#34A853" d="M12 24c3.2 0 5.9-1.1 7.9-2.9l-3.9-3c-1.1.7-2.4 1.2-4 1.2-3.1 0-5.7-2.1-6.6-4.9H1.4v3.1C3.4 21.5 7.4 24 12 24z"/><path fill="#FBBC05" d="M5.4 14.4A7.2 7.2 0 0 1 5 12c0-.8.1-1.6.4-2.4V6.5H1.4A12 12 0 0 0 0 12c0 1.9.5 3.8 1.4 5.5l4-3.1z"/><path fill="#EA4335" d="M12 4.8c1.7 0 3.3.6 4.5 1.7l3.4-3.4C17.9 1.1 15.2 0 12 0 7.4 0 3.4 2.5 1.4 6.5l4 3.1C6.3 6.8 8.9 4.8 12 4.8z"/></svg>',
 };
 const FIGURES = new Set(['figure', 'chart', 'scheme', 'plate', 'caption']);
-const DARK_TINT = [46, 48, 146];
-const LIGHT_TINT = [169, 173, 255];
-const rgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
-const brightness = c => c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722;
-
 function overlap(a, b) {
   return Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) *
     Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
@@ -24,10 +19,7 @@ function setReferenceBounds(element, box) {
   for (const axis of ['x', 'y', 'w', 'h']) element.style.setProperty(`--ref-${axis}`, `${box[axis]}px`);
 }
 
-function intersect(a, b) {
-  const x = Math.max(a.x, b.x), y = Math.max(a.y, b.y);
-  return { x, y, w: Math.min(a.x + a.w, b.x + b.w) - x, h: Math.min(a.y + a.h, b.y + b.h) - y };
-}
+
 
 /** A read-only index over the local PDF and UI for following its references. */
 export class PdfReferences {
@@ -115,24 +107,11 @@ export class PdfReferences {
     if (this.app.views.get(pv.key) !== pv || !spans[0]?.isConnected) return;
     pv.inner.querySelectorAll('.pdf-reference-layer, .pdf-reference-ink').forEach(layer => layer.remove());
     const layer = h('div', { class: 'pdf-reference-layer' });
-    const darkInk = h('div', { class: 'pdf-reference-ink ink-dark', 'aria-hidden': 'true' });
-    const lightInk = h('div', { class: 'pdf-reference-ink ink-light', 'aria-hidden': 'true' });
-    const tintedLinks = new Set();
     const boxesFor = range => [...range.getClientRects()].filter(r => r.width > 0 && r.height > 0).map(r => {
       const [x1, y1] = this.app.toLocal({ clientX: r.left, clientY: r.top }, pv);
       const [x2, y2] = this.app.toLocal({ clientX: r.right, clientY: r.bottom }, pv);
       return { x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x1 - x2), h: Math.abs(y1 - y2) };
     });
-    const tint = box => {
-      const { fg, bg } = this.app.sampleColors(pv, box.x, box.y, box.w, box.h);
-      const paper = rgb(bg), ink = rgb(fg);
-      const light = brightness(ink) > brightness(paper);
-      // Leave the paper alone when its color would change under the blend.
-      if (!paper.every((channel, i) => light ? channel <= LIGHT_TINT[i] : channel >= DARK_TINT[i])) return;
-      const mark = h('span', { class: 'pdf-reference-ink-box' });
-      setReferenceBounds(mark, box);
-      (light ? lightInk : darkInk).append(mark);
-    };
     pv.referenceHits = [];
     const displayed = spans.map(span => this.app.textRuns.get(span)?.item);
     const tables = readTableLinks(displayed, pv.page.getViewport({ scale: 1 }));
@@ -156,8 +135,6 @@ export class PdfReferences {
       const isDestinationLabel = model.targets.some(target => target.kind === reference.kind && target.number === reference.number &&
         Math.abs(first.x - target.x) <= 3 && first.y < target.bottom && first.y + first.h > target.y);
       if (isDestinationLabel && !authored) continue;
-      boxes.forEach(tint);
-      if (authored) tintedLinks.add(authored);
       if (authored?.url && reference.kind !== 'table') continue;
       const item = { ...reference, native: authored?.dest };
       if (authored && !authored.reference) {
@@ -181,18 +158,7 @@ export class PdfReferences {
         layer.append(button);
       }
     }
-    // Authored links can have a large click rectangle or cover an image. Use only the text inside them.
-    const remaining = native.filter(link => !tintedLinks.has(link));
-    if (remaining.length) for (const span of spans) {
-      if (!span.textContent.trim()) continue;
-      const range = document.createRange();
-      range.selectNodeContents(span);
-      for (const box of boxesFor(range)) for (const link of remaining) {
-        const clipped = intersect(box, link.box);
-        if (clipped.w > 0 && clipped.h > box.h * 0.5) tint(clipped);
-      }
-    }
-    pv.inner.append(...[darkInk, lightInk].filter(ink => ink.childElementCount), layer);
+    pv.inner.append(layer);
   }
 
   hit(e) {
@@ -329,7 +295,6 @@ export class PdfReferences {
     scroll.scrollTo({ top: Math.max(0, pv.outer.offsetTop + point[1] * s - 36),
       left: left >= scroll.scrollLeft && left < scroll.scrollLeft + scroll.clientWidth - 30 ? scroll.scrollLeft : Math.max(0, left - 42), behavior: 'instant' });
     this.app.cur = index;
-    this.app.pageInput.value = index + 1;
     this.app.syncThumb();
     this.origin = { ...source, destination: target.key, landingOffset: (scroll.scrollTop - pv.outer.offsetTop) / s };
     const backLabel = `Back to page ${source.pageNumber}`;
@@ -368,7 +333,6 @@ export class PdfReferences {
     const s = this.app.scale;
     this.app.scrollEl.scrollTo({ top: pv.outer.offsetTop + top * s, left: pv.outer.offsetLeft + left * s, behavior: 'instant' });
     this.app.cur = this.app.state.pages.findIndex(p => p.key === key);
-    this.app.pageInput.value = this.app.cur + 1;
     this.app.syncThumb();
     (trigger?.isConnected ? trigger : this.app.scrollEl).focus({ preventScroll: true });
   }

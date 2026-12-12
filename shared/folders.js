@@ -269,10 +269,10 @@ export async function listDirViaCompanion(dirUrl, timeoutMs = 2500) {
   });
 }
 
-export async function readFileUrlFolderEntries(dirUrl) {
+export async function readFileUrlFolderEntries(dirUrl, signal) {
   const clean = String(dirUrl || '').replace(/\/+$/, '');
   if (!clean) throw new Error('Missing folder URL');
-  const res = await fetch(clean + '/', { cache: 'no-store' });
+  const res = await fetch(clean + '/', { cache: 'no-store', signal });
   if (!res.ok) throw new Error('HTTP ' + res.status);
   const html = await res.text();
   const parsed = parseChromiumDirListing(html, clean);
@@ -281,44 +281,54 @@ export async function readFileUrlFolderEntries(dirUrl) {
 }
 
 export async function readLocalFolderByUrl(dirUrl) {
-  const companion = await listDirViaCompanion(dirUrl);
-  if (Array.isArray(companion.entries)) {
-    const out = [];
-    for (const raw of companion.entries) {
-      if (!raw?.name || raw.name.startsWith('.')) continue;
-      if (raw.kind === 'directory') {
-        out.push({
-          name: raw.name,
-          kind: 'directory',
-          fileUrl: raw.fileUrl || '',
-        });
-      } else if (raw.kind === 'file') {
-        const format = raw.format || detectSupportedFormat(raw.name);
-        if (!format) continue;
-        out.push({
-          name: raw.name,
-          kind: 'file',
-          format,
-          size: Number(raw.size) || 0,
-          lastModified: Number(raw.lastModified) || 0,
-          fileUrl: raw.fileUrl || '',
-        });
-      }
-    }
-    return out;
-  }
-  if (companion.supported && companion.error) {
-    const err = new Error(companion.error);
-    err.code = 'COMPANION_DIR_ERR';
-    throw err;
-  }
+  // Either source can be blocked by browser policy. Use the first listing that succeeds.
+  const directRequest = new AbortController();
+  const readNative = async () => {
+    const result = await listDirViaCompanion(dirUrl);
+    if (Array.isArray(result.entries)) return { native: true, entries: result.entries };
+    const error = new Error(result.error || 'Companion unavailable.');
+    if (result.supported && result.error) error.code = 'COMPANION_DIR_ERR';
+    throw error;
+  };
+  const readDirect = async () => ({
+    native: false,
+    entries: await readFileUrlFolderEntries(dirUrl, directRequest.signal),
+  });
+  let listing;
   try {
-    return await readFileUrlFolderEntries(dirUrl);
-  } catch {
-    const err = new Error('Direct folder listing is blocked by the browser.');
-    err.code = 'DIR_FETCH_BLOCKED';
-    throw err;
+    listing = await Promise.any([readNative(), readDirect()]);
+  } catch (failure) {
+    const companionError = failure.errors?.find((error) => error.code === 'COMPANION_DIR_ERR');
+    if (companionError) throw companionError;
+    const error = new Error('Direct folder listing is blocked by the browser.');
+    error.code = 'DIR_FETCH_BLOCKED';
+    throw error;
   }
+  if (!listing.native) return listing.entries;
+  directRequest.abort();
+  const out = [];
+  for (const raw of listing.entries) {
+    if (!raw?.name || raw.name.startsWith('.')) continue;
+    if (raw.kind === 'directory') {
+      out.push({
+        name: raw.name,
+        kind: 'directory',
+        fileUrl: raw.fileUrl || '',
+      });
+    } else if (raw.kind === 'file') {
+      const format = raw.format || detectSupportedFormat(raw.name);
+      if (!format) continue;
+      out.push({
+        name: raw.name,
+        kind: 'file',
+        format,
+        size: Number(raw.size) || 0,
+        lastModified: Number(raw.lastModified) || 0,
+        fileUrl: raw.fileUrl || '',
+      });
+    }
+  }
+  return out;
 }
 
 export async function readFolderEntries(dirHandle) {

@@ -74,6 +74,73 @@ export function expandTocAncestors(itemEl) {
   }
 }
 
+export function estimateChapterStartPages(chapterLengths, charsPerPage = 1500) {
+  const step = Number.isFinite(charsPerPage) && charsPerPage > 0 ? charsPerPage : 1500;
+  const starts = [];
+  let page = 1;
+  for (const len of chapterLengths || []) {
+    starts.push(page);
+    const n = Math.max(0, Number(len) || 0);
+    page += Math.max(1, Math.ceil(n / step));
+  }
+  return starts;
+}
+
+export function estimateBookPageStats(chapterLengths, chIndex, opts = {}) {
+  const step = Number.isFinite(opts.charsPerPage) && opts.charsPerPage > 0 ? opts.charsPerPage : 1500;
+  const lenArr = Array.isArray(chapterLengths) ? chapterLengths : [];
+  if (!lenArr.length) {
+    return {
+      chapterStartPage: 1,
+      chapterEndPage: 1,
+      totalPages: 1,
+      currentPage: 1,
+      currentEndPage: 1,
+      pagesLeftInChapter: 0,
+    };
+  }
+  const starts = estimateChapterStartPages(lenArr, step);
+  const ch = Math.max(0, Math.min(lenArr.length - 1, Math.floor(Number(chIndex) || 0)));
+  const spanFor = (len) => Math.max(1, Math.ceil(Math.max(0, Number(len) || 0) / step));
+  const chLen = Math.max(0, Number(lenArr[ch]) || 0);
+  const chSpan = spanFor(chLen);
+  const chapterStartPage = starts[ch] ?? 1;
+  const chapterEndPage = chapterStartPage + chSpan - 1;
+  const totalPages = starts[starts.length - 1] + spanFor(lenArr[lenArr.length - 1]) - 1;
+
+  const clamp01 = (v) => Math.min(1, Math.max(0, Number.isFinite(v) ? v : 0));
+  let currentPage = chapterStartPage;
+  let currentEndPage = chapterStartPage;
+  const pageCount = Number(opts.pageCount) || 1;
+  const page = Math.max(0, Number(opts.page) || 0);
+  const cols = Number(opts.cols) === 2 ? 2 : 1;
+
+  if (opts.mode === 'paged' && pageCount > 1) {
+    const startFrac = clamp01(page / (pageCount - 1));
+    currentPage = chapterStartPage + Math.round(startFrac * (chSpan - 1));
+    if (cols === 2) {
+      const endIdx = Math.min(page + 1, pageCount - 1);
+      const endFrac = clamp01(endIdx / (pageCount - 1));
+      currentEndPage = Math.min(chapterEndPage, Math.max(currentPage, chapterStartPage + Math.round(endFrac * (chSpan - 1))));
+    } else {
+      currentEndPage = currentPage;
+    }
+  } else {
+    const offFrac = chLen > 0 ? clamp01((Number(opts.off) || 0) / chLen) : 0;
+    currentPage = chapterStartPage + Math.round(offFrac * (chSpan - 1));
+    currentEndPage = currentPage;
+  }
+
+  return {
+    chapterStartPage,
+    chapterEndPage,
+    totalPages,
+    currentPage,
+    currentEndPage,
+    pagesLeftInChapter: Math.max(0, chapterEndPage - currentEndPage),
+  };
+}
+
 export function renderTocTree(nodes, options = {}) {
   const {
     ariaLabel = 'Table of contents',
@@ -84,6 +151,7 @@ export function renderTocTree(nodes, options = {}) {
     getExtra = null,
     isBold = null,
     onSelect = null,
+    onItem = null,
     expandedKeys = null,
     defaultExpanded = false,
   } = options;
@@ -109,6 +177,7 @@ export function renderTocTree(nodes, options = {}) {
       const li = makeEl('li', {
         class: 'toc-node' + (hasKids ? ' has-children' : '') + (open ? ' is-open' : ''),
         role: 'treeitem',
+        'data-depth': String(depth),
         ...(hasKids ? { 'aria-expanded': String(open) } : {}),
       });
 
@@ -142,11 +211,13 @@ export function renderTocTree(nodes, options = {}) {
         row.append(makeEl('span', { class: 'toc-twisty-sp', 'aria-hidden': 'true' }));
       }
 
+      const labelText = String(getTitle(node) || '');
       const customAttrs = getAttrs ? (getAttrs(node, depth) || {}) : {};
       const btn = makeEl('button', {
         type: 'button',
         class: 'toc-item',
         dir: 'auto',
+        title: labelText,
         ...customAttrs,
         onclick: (e) => {
           onSelect?.(node, e);
@@ -170,7 +241,7 @@ export function renderTocTree(nodes, options = {}) {
           }
         },
       }, [
-        makeEl('span', { class: 'toc-label' }, String(getTitle(node) || '')),
+        makeEl('span', { class: 'toc-label' }, labelText),
       ]);
 
       if (isBold?.(node, depth)) {
@@ -183,6 +254,7 @@ export function renderTocTree(nodes, options = {}) {
 
       row.append(btn);
       li.append(row);
+      onItem?.(node, btn, li);
 
       if (hasKids) {
         li.append(buildBranch(kids, depth + 1, false, !open));
@@ -216,4 +288,146 @@ export function renderTocTree(nodes, options = {}) {
     } catch { /* ignore outside browser */ }
   });
   return nav;
+}
+
+// Some PDF generators serialize absent metadata as literal placeholder strings.
+export function pdfTitleText(value) {
+  const title = typeof value === 'string' ? value.trim() : '';
+  return /^(?:null|undefined)$/i.test(title) ? '' : title;
+}
+
+/**
+ * Return the active outline section title for a 0-based PDF page index.
+ * Walks flat or nested entries (supporting `.items` / `.children`) in pre-order
+ * and selects the most specific entry with `pageIdx <= currentPageIdx`.
+ */
+export function findOutlineSectionForPage(entries, currentPageIdx) {
+  if (!Array.isArray(entries) || !entries.length) return '';
+  const target = Number(currentPageIdx);
+  if (!Number.isFinite(target) || target < 0) return '';
+  let bestTitle = '';
+  let bestPage = -1;
+  const walk = (list) => {
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue;
+      const p = item.pageIdx == null ? NaN : Number(item.pageIdx);
+      const title = pdfTitleText(item.title);
+      if (Number.isFinite(p) && p >= 0 && p <= target && title) {
+        if (p >= bestPage) {
+          bestPage = p;
+          bestTitle = title;
+        }
+      }
+      const kids = item.items || item.children;
+      if (Array.isArray(kids) && kids.length) walk(kids);
+    }
+  };
+  walk(entries);
+  return bestTitle;
+}
+
+const FRONT_MATTER_COVER_RE = /^(?:cover|front\s*cover|book\s*cover|cover\s*page|title\s*page|half[\s-]*title)$/i;
+
+/**
+ * Decide what text appears centered in the eBook topbar:
+ * - On the initial opening section (`ch === 0`) when the author exists and the book has later chapters:
+ *   always show the author first.
+ * - Before the first TOC content chapter starts: show the author (or empty if no author).
+ * - Once content starts: replace the author with the current chapter title.
+ */
+export function resolveBookHeaderCenter({ toc, ch = 0, chapterTitle = '', author = '', chapterCount = 0 } = {}) {
+  const cleanAuthor = String(author || '').trim();
+  const cleanChapter = String(chapterTitle || '').trim();
+  const curCh = Math.max(0, Number(ch) || 0);
+  const items = Array.isArray(toc)
+    ? toc.filter((x) => x && Number.isFinite(Number(x.ch)) && Number(x.ch) >= 0)
+    : [];
+
+  let firstContentCh = 0;
+  if (items.length) {
+    const sorted = [...items].sort((a, b) => Number(a.ch) - Number(b.ch));
+    const first = sorted[0];
+    const firstCh = Number(first.ch);
+    const hasLater = sorted.some((x) => Number(x.ch) > firstCh);
+    if (firstCh === 0 && hasLater && FRONT_MATTER_COVER_RE.test(String(first.title || '').trim())) {
+      firstContentCh = Number(sorted.find((x) => Number(x.ch) > firstCh).ch);
+    } else {
+      firstContentCh = firstCh;
+    }
+  }
+
+  const hasMultipleSections = Number(chapterCount) > 1 || items.some((x) => Number(x.ch) > 0);
+  if (curCh === 0 && cleanAuthor && hasMultipleSections) {
+    return { text: cleanAuthor, kind: 'author', contentStarted: false };
+  }
+  if (curCh < firstContentCh) {
+    return { text: cleanAuthor, kind: cleanAuthor ? 'author' : 'empty', contentStarted: false };
+  }
+  if (cleanChapter) {
+    return { text: cleanChapter, kind: 'chapter', contentStarted: true };
+  }
+  return { text: cleanAuthor, kind: cleanAuthor ? 'author' : 'empty', contentStarted: false };
+}
+
+/**
+ * Resolve the active PDF outline section and its 1-based start and end page numbers.
+ * Returns null if no outline entry starts at or before `currentPageIdx`.
+ */
+export function findOutlineSectionRange(entries, currentPageIdx, totalPages) {
+  if (!Array.isArray(entries) || !entries.length) return null;
+  const target = Number(currentPageIdx);
+  if (!Number.isFinite(target) || target < 0) return null;
+  const maxPages = Math.max(1, Number(totalPages) || 1);
+
+  let active = null;
+  let nextPageIdx = null;
+  const walk = (list) => {
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue;
+      const p = item.pageIdx == null ? NaN : Number(item.pageIdx);
+      const title = pdfTitleText(item.title);
+      if (Number.isFinite(p) && p >= 0) {
+        if (p <= target && title) {
+          if (!active || p >= active.pageIdx) {
+            active = { title, pageIdx: p };
+          }
+        } else if (p > target && (nextPageIdx == null || p < nextPageIdx)) {
+          nextPageIdx = p;
+        }
+      }
+      const kids = item.items || item.children;
+      if (Array.isArray(kids) && kids.length) walk(kids);
+    }
+  };
+  walk(entries);
+  if (!active) return null;
+  const startPage = active.pageIdx + 1;
+  const endPage = nextPageIdx != null ? Math.max(startPage, nextPageIdx) : maxPages;
+  return { title: active.title, startPage, endPage };
+}
+
+/**
+ * Convert a 1-based estimated book page number into `{ ch, off }` using `estimateChapterStartPages`.
+ */
+export function bookPageToChapterOffset(chapterLengths, targetPage, charsPerPage = 1500) {
+  const step = Number.isFinite(charsPerPage) && charsPerPage > 0 ? charsPerPage : 1500;
+  const lenArr = Array.isArray(chapterLengths) ? chapterLengths : [];
+  if (!lenArr.length) return { ch: 0, off: 0 };
+
+  const starts = estimateChapterStartPages(lenArr, step);
+  const spanFor = (len) => Math.max(1, Math.ceil(Math.max(0, Number(len) || 0) / step));
+  const totalPages = starts[starts.length - 1] + spanFor(lenArr[lenArr.length - 1]) - 1;
+  const clamped = Math.max(1, Math.min(totalPages, Math.round(Number(targetPage) || 1)));
+
+  let ch = 0;
+  for (let i = 0; i < starts.length; i++) {
+    if (starts[i] <= clamped) ch = i;
+    else break;
+  }
+  const chStart = starts[ch] ?? 1;
+  const chLen = Math.max(0, Number(lenArr[ch]) || 0);
+  const chSpan = spanFor(chLen);
+  const frac = chSpan > 1 ? Math.max(0, Math.min(1, (clamped - chStart) / chSpan)) : 0;
+  const off = Math.floor(frac * chLen);
+  return { ch, off };
 }

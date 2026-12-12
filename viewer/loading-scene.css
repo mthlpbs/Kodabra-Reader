@@ -1,0 +1,157 @@
+/* The artwork is shared by the reader and the desktop handoff. */
+.loading-scene {
+  --loading-ink:#182640;
+  --loading-subtle:#53627c;
+  --loading-sky:#eef3fd;
+  --loading-horizon:#e6ecf8;
+  --loading-halo:#c9d7ff;
+  --loading-track:#cfdaee;
+  --loading-fill:#245fbf;
+  --loading-fill-tip:#168397;
+  color:var(--loading-ink);
+  background:
+    radial-gradient(ellipse at 50% 36%,var(--loading-halo),transparent 54%),
+    linear-gradient(165deg,var(--loading-sky),var(--loading-horizon));
+}
+[data-theme=sepia] .loading-scene, .loading-scene[data-theme=sepia] {
+  --loading-ink:#3b3127;
+  --loading-subtle:#66523d;
+  --loading-sky:#f2e5cc;
+  --loading-horizon:#eadabe;
+  --loading-halo:#f7dfb2;
+  --loading-track:#d7c19f;
+  --loading-fill:#995d25;
+  --loading-fill-tip:#b07436;
+}
+[data-theme=parchment] .loading-scene, .loading-scene[data-theme=parchment] {
+  --loading-ink:#26211a;
+  --loading-subtle:#635748;
+  --loading-sky:#eee8d9;
+  --loading-horizon:#e8dfcd;
+  --loading-halo:#f3e6c8;
+  --loading-track:#d6c9b2;
+  --loading-fill:#82582e;
+  --loading-fill-tip:#a77035;
+}
+[data-theme=dark] .loading-scene, .loading-scene[data-theme=dark],
+[data-theme=black] .loading-scene, .loading-scene[data-theme=black] {
+  --loading-ink:#f1f5ff;
+  --loading-subtle:#b2c0d9;
+  --loading-sky:#151d30;
+  --loading-horizon:#0e1421;
+  --loading-halo:#263958;
+  --loading-track:#374861;
+  --loading-fill:#7ba7ff;
+  --loading-fill-tip:#68d4db;
+}
+[data-theme=black] .loading-scene, .loading-scene[data-theme=black] {
+  --loading-sky:#090e18;
+  --loading-horizon:#04060b;
+  --loading-halo:#15243b;
+}
+.loading-stage {
+  display:grid;justify-items:center;
+  width:min(460px,calc(100vw - 32px));
+  text-align:center;
+}
+.loading-book {
+  position:relative;width:132px;height:86px;margin:0 0 34px;
+  isolation:isolate;perspective:430px;
+}
+.loading-book::before {
+  content:"";position:absolute;inset:22px -11px -10px;z-index:-1;
+  border-radius:12px;background:#273a6b;transform:rotateX(18deg);
+  box-shadow:inset 0 1px #a5c1fb80,0 4px 0 #17294e,0 19px 30px -11px #101f587a;
+}
+.loading-leaf {
+  position:absolute;top:11px;bottom:0;width:50%;
+  border:1px solid #fff8;
+  background:
+    linear-gradient(#536cac38,#536cac38) center 23px/53% 2px no-repeat,
+    linear-gradient(#536cac26,#536cac26) center 32px/53% 2px no-repeat,
+    linear-gradient(#536cac26,#536cac26) 50% 41px/42% 2px no-repeat,
+    linear-gradient(108deg,#f8faff,#d3dff8);
+}
+.loading-leaf-left {
+  left:0;border-radius:9px 2px 4px 7px;transform:skewY(6deg);
+  box-shadow:0 3px 0 #a9b8d9;
+}
+.loading-leaf-right {
+  right:0;border-radius:2px 9px 7px 4px;transform:skewY(-6deg);
+  box-shadow:0 3px 0 #b2c4e6;
+}
+.loading-page {
+  position:absolute;left:50%;top:11px;bottom:0;width:50%;
+  border-radius:2px 9px 7px 4px;transform-origin:left center;
+  transform-style:preserve-3d;transform:skewY(-6deg) rotateY(-16deg);
+}
+.loading-page::before,.loading-page::after {
+  content:"";position:absolute;inset:0;border-radius:inherit;backface-visibility:hidden;
+}
+.loading-page::before {
+  border:1px solid #fff;
+  background:
+    linear-gradient(#536cac42,#536cac42) center 23px/52% 2px no-repeat,
+    linear-gradient(#536cac2e,#536cac2e) center 32px/52% 2px no-repeat,
+    linear-gradient(112deg,#d5e1ff,#fff 62%);
+}
+.loading-page::after {
+  transform:rotateY(180deg);
+  background:linear-gradient(110deg,#fff,#c1d2fa);
+}
+.loading-name {
+  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;
+  overflow-wrap:anywhere;font-size:clamp(18px,4vw,24px);line-height:1.2;
+  font-weight:640;letter-spacing:-.024em;margin:0;
+}
+.loading-status {
+  color:var(--loading-subtle);font-size:14px;line-height:1.45;
+  margin:8px 0 0;overflow-wrap:anywhere;opacity:1;
+}
+.loading-name[hidden] + .loading-status {
+  color:inherit;font-size:19px;font-weight:600;letter-spacing:-.02em;
+}
+.loading-meter-space { width:min(290px,100%);height:44px;margin-top:20px }
+#loading-transfer { display:grid;gap:8px;justify-items:center }
+.loading-track {
+  width:100%;position:relative;overflow:hidden;border-radius:999px;
+  background:var(--loading-track);
+}
+#loading-progress { display:block;appearance:none;width:100%;height:5px;border:0;background:none }
+#loading-progress::-webkit-progress-bar { background:transparent }
+#loading-progress::-webkit-progress-value {
+  border-radius:999px;background:linear-gradient(90deg,var(--loading-fill),var(--loading-fill-tip));
+}
+#loading-progress::-moz-progress-bar { border-radius:999px;background:var(--loading-fill) }
+.loading-track:has(progress:indeterminate)::after {
+  content:"";position:absolute;inset:0 auto 0 0;width:32%;border-radius:999px;
+  background:linear-gradient(90deg,var(--loading-fill),var(--loading-fill-tip));
+}
+#loading-detail { color:var(--loading-subtle);font-size:12px;font-variant-numeric:tabular-nums }
+@media(prefers-reduced-motion:no-preference) {
+  .loading-stage { animation:loading-arrive 450ms cubic-bezier(.19,1,.22,1) both }
+  .loading-book { animation:loading-hover 3.2s ease-in-out infinite }
+  .loading-page { animation:loading-turn 3.2s cubic-bezier(.44,.1,.32,1) infinite }
+  #loading-transfer { animation:loading-arrive 240ms ease-out both }
+  #loading-progress::-webkit-progress-value { transition:width 170ms ease-out }
+  .loading-track:has(progress:indeterminate)::after {
+    animation:loading-sweep 1.55s ease-in-out infinite alternate;
+  }
+}
+@keyframes loading-arrive {
+  from { opacity:0;transform:translateY(9px) scale(.98) }
+  to { opacity:1;transform:none }
+}
+@keyframes loading-hover {
+  0%,100% { transform:translateY(0) rotate(-3deg) }
+  50% { transform:translateY(-5px) rotate(-1deg) }
+}
+@keyframes loading-turn {
+  0%,12% { transform:skewY(-6deg) rotateY(-16deg);opacity:1 }
+  40% { transform:rotateY(-91deg) rotateZ(3deg);opacity:1 }
+  69% { transform:skewY(6deg) rotateY(-177deg);opacity:1 }
+  76% { transform:skewY(6deg) rotateY(-177deg);opacity:0 }
+  77%,94% { transform:skewY(-6deg) rotateY(-16deg);opacity:0 }
+  100% { transform:skewY(-6deg) rotateY(-16deg);opacity:1 }
+}
+@keyframes loading-sweep { to { transform:translateX(212%) } }

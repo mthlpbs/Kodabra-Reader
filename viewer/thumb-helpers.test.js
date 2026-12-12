@@ -78,3 +78,71 @@ test('isLandscapeDimensions distinguishes landscape slides from portrait, square
   assert.equal(isLandscapeDimensions(NaN, 400), false);
   assert.equal(isLandscapeDimensions(-800, 600), false);
 });
+
+import { isRasterImageBytes, extractMobiCoverBytes, extractCbrStoredCoverBytes } from './thumb-helpers.js';
+
+const PNG_MAGIC = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+
+test('extractMobiCoverBytes resolves cover image from PalmDB EXTH 201 record', () => {
+  // Build minimal PalmDB with record 0 (MOBI+EXTH 201 -> offset 1) + record 1 + record 2 (PNG cover)
+  const r0 = new Uint8Array(0x84 + 28);
+  r0.set([0x4d, 0x4f, 0x42, 0x49], 16); // 'MOBI'
+  const dv0 = new DataView(r0.buffer);
+  dv0.setUint32(20, 0x84 - 16, false); // mobiLen
+  dv0.setUint32(0x6c, 1, false); // firstImage = 1
+  dv0.setUint32(0x80, 0x40, false); // EXTH flag
+  r0.set([0x45, 0x58, 0x54, 0x48], 0x84); // 'EXTH'
+  dv0.setUint32(0x84 + 4, 24, false);
+  dv0.setUint32(0x84 + 8, 1, false); // count = 1
+  dv0.setUint32(0x84 + 12, 201, false); // type = 201 (cover offset)
+  dv0.setUint32(0x84 + 16, 12, false); // len = 12
+  dv0.setUint32(0x84 + 20, 1, false); // offset = 1 -> record 2
+
+  const r1 = new Uint8Array(16);
+  const r2 = new Uint8Array([...PNG_MAGIC, 1, 2, 3]);
+  const hdrLen = 78 + 3 * 8;
+  const out = new Uint8Array(hdrLen + r0.length + r1.length + r2.length);
+  const dv = new DataView(out.buffer);
+  dv.setUint16(76, 3, false);
+  dv.setUint32(78, hdrLen, false);
+  dv.setUint32(86, hdrLen + r0.length, false);
+  dv.setUint32(94, hdrLen + r0.length + r1.length, false);
+  out.set(r0, hdrLen);
+  out.set(r1, hdrLen + r0.length);
+  out.set(r2, hdrLen + r0.length + r1.length);
+
+  const cov = extractMobiCoverBytes(out);
+  assert.ok(isRasterImageBytes(cov));
+  assert.deepEqual(cov, r2);
+});
+
+test('extractCbrStoredCoverBytes extracts naturally-first stored image from RAR4 archive', () => {
+  const mkFileBlock = (name, data) => {
+    const nameBytes = new TextEncoder().encode(name);
+    const headSize = 32 + nameBytes.length;
+    const buf = new Uint8Array(headSize + data.length);
+    const dv = new DataView(buf.buffer);
+    buf[2] = 0x74;
+    dv.setUint16(3, 0x8000, true);
+    dv.setUint16(5, headSize, true);
+    dv.setUint32(7, data.length, true);
+    dv.setUint32(11, data.length, true);
+    buf[25] = 0x30; // STORE
+    dv.setUint16(26, nameBytes.length, true);
+    buf.set(nameBytes, 32);
+    buf.set(data, headSize);
+    return buf;
+  };
+  const sig = new Uint8Array([0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x00]);
+  const img10 = new Uint8Array([...PNG_MAGIC, 10]);
+  const img2 = new Uint8Array([...PNG_MAGIC, 2]);
+  const b1 = mkFileBlock('page10.png', img10);
+  const b2 = mkFileBlock('page2.png', img2);
+  const archive = new Uint8Array(sig.length + b1.length + b2.length);
+  archive.set(sig, 0);
+  archive.set(b1, sig.length);
+  archive.set(b2, sig.length + b1.length);
+
+  const cov = extractCbrStoredCoverBytes(archive);
+  assert.deepEqual(cov, img2);
+});

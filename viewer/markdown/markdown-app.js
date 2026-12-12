@@ -1,5 +1,5 @@
 // Markdown reader & editor — GFM, offline LaTeX MathML, offline Mermaid SVG, Outline, Search, Inspector.
-import { $, $$, h, icon, ib, clamp, toast, showMenu, hideMenu, selectionMenu, placeAnchoredPop, Library, TTS, kvGet, kvSet, downloadBlob, PAGE_THEMES, startLens, findBar, paintFindSteps, revealFindResult } from '../util.js';
+import { zoomControls, $, $$, h, icon, ib, clamp, toast, showMenu, hideMenu, selectionMenu, placeAnchoredPop, Library, TTS, kvGet, kvSet, downloadBlob, PAGE_THEMES, startLens, findBar, paintFindSteps, revealFindResult } from '../util.js';
 import { openWebPage, linksOpenInSheet } from '../web-search.js';
 import { svgMenuItems, imgMenuItems, tableMenuItems, linkMenuItems } from '../book/book-media.js';
 import { renderMarkdown, toggleTaskInMarkdown, computeMarkdownStats } from './md-parser.js';
@@ -137,12 +137,14 @@ class MarkdownApp {
     });
     this.saveBtn = ib('save', 'Save (Ctrl+S)', () => this.save());
     this.saveBtn.disabled = true;
+    const downloadActions = this.ctx.downloadButton ? [this.ctx.downloadButton] : [];
     right.append(
       this.findBtn,
       this.copyMdBtn,
       ib('lens', 'Text recognition via Google Lens', () => startLens()),
       this.speakBtn,
       this.appearanceBtn,
+      ...downloadActions,
       this.saveBtn,
       h('span', { class: 'sep' }),
     );
@@ -165,6 +167,12 @@ class MarkdownApp {
       dockModeSeg,
       h('span', { class: 'foot-rule' }),
       ib('copy', 'Copy raw Markdown', () => this.copyRawMarkdown()));
+    this.zoomGroup = zoomControls(() => this.s.size / DEF.size, value => {
+      this.s.size = clamp(Math.round(value * DEF.size), 13, 26);
+      this.applyAppearance();
+      this.saveSettingsSoon();
+    });
+    this.dock.append(this.zoomGroup);
     view.append(this.dock);
 
     // Sidebar: Outline / Search / Inspector
@@ -568,6 +576,7 @@ class MarkdownApp {
   }
 
   applyAppearance() {
+    this.zoomGroup?.refresh();
     const st = this.article.style;
     st.setProperty('--md-font', FONT_STACKS[this.s.font] || FONT_STACKS.sans);
     st.setProperty('--md-size', this.s.size + 'px');
@@ -637,6 +646,7 @@ class MarkdownApp {
     this.paintSearchHighlights();
     this.refreshSidebar();
     this.updateDockStatus();
+    this.syncActiveHeading();
     this.hydrateImages(++this.imageHydrateSeq);
   }
 
@@ -1104,15 +1114,23 @@ class MarkdownApp {
     cancelAnimationFrame(this.scrollTrackRaf);
     this.scrollTrackRaf = requestAnimationFrame(() => {
       this.updateDockStatus();
-      if (this.sbTab !== 'outline' || this.ui.sidebar.hidden) return;
+      this.syncActiveHeading();
+    });
+  }
+
+  syncActiveHeading() {
+    let activeHd = this.headings[0] || null;
+    if (this.headings.length && this.readPane && this.article && this.s.mode !== 'edit') {
       const top = this.readPane.getBoundingClientRect().top + 80;
-      let activeId = this.headings[0]?.id || '';
       for (const hd of this.headings) {
         const el = this.article.querySelector('#' + CSS.escape(hd.id));
-        if (el && el.getBoundingClientRect().top <= top) activeId = hd.id;
+        if (el && el.getBoundingClientRect().top <= top) activeHd = hd;
       }
-      $$('.toc-item', this.sbBody).forEach((el) => el.classList.toggle('on', el.dataset.id === activeId));
-    });
+    }
+    this.ctx.setSubtitle?.(activeHd?.text || '');
+    if (this.sbTab !== 'outline' || this.ui.sidebar.hidden) return;
+    const activeId = activeHd?.id || '';
+    $$('.toc-item', this.sbBody).forEach((el) => el.classList.toggle('on', el.dataset.id === activeId));
   }
 
   updateDockStatus() {

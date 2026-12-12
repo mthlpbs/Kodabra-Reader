@@ -19,7 +19,30 @@ export const DEFAULTS = {
   searchEngineId: 'google',
   searchEngines: DEFAULT_ENGINES.map((e) => ({ ...e })),
   openLinksInSheet: false,
+  chromeAutoHide: {},
 };
+
+const colors = ['light', 'sepia', 'parchment', 'dark', 'black'];
+
+export function effectiveReaderTheme({ theme, pageTheme, syncThemeWithPage }, dark = globalThis.matchMedia?.('(prefers-color-scheme: dark)').matches) {
+  if (!syncThemeWithPage) return theme;
+  if (colors.includes(pageTheme)) return pageTheme;
+  return theme === 'black' ? 'black' : dark || theme === 'dark' ? 'dark' : 'light';
+}
+
+// Store both linked colors in a single write, using the control just changed.
+export function linkedSettings(current, patch = {}) {
+  const next = { ...current, ...patch };
+  if (!next.syncThemeWithPage) return next;
+  if (colors.includes(patch.theme)) next.pageTheme = patch.theme;
+  else if (patch.pageTheme === 'adaptive') next.theme = 'light';
+  else if (colors.includes(patch.pageTheme)) next.theme = patch.pageTheme;
+  else if (['parchment', 'sepia'].includes(next.theme) && ['light', 'adaptive'].includes(next.pageTheme)) {
+    // Older Settings stored a warm theme without updating the linked page.
+    next.pageTheme = next.theme;
+  } else if (colors.includes(next.pageTheme)) next.theme = next.pageTheme;
+  return next;
+}
 
 const MIRROR = new Set(['bookSettings']);
 
@@ -59,12 +82,12 @@ async function reconcile(key, local, sync) {
 export async function getSettings() {
   const { local, sync } = await readBoth('settings');
   const best = await reconcile('settings', local, sync);
-  return { ...DEFAULTS, ...strip(best) };
+  return linkedSettings({ ...DEFAULTS, ...strip(best) });
 }
 
 export async function setSettings(patch) {
   const cur = await getSettings();
-  const next = stamp({ ...cur, ...patch });
+  const next = stamp(linkedSettings(cur, patch));
   await chrome.storage.local.set({ settings: next });
   chrome.storage.sync.set({ settings: next }).catch(() => {});
   return strip(next);

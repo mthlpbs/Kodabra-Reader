@@ -1,5 +1,5 @@
 // PDF annotation layer: rendering + interactive tools + property bar
-import { h, icon, ib, esc, uid, clamp, modal, pickFile, readAsDataURL, showMenu, hideMenu, selectionMenu, HL_COLORS, toast, TTS, getSystemFonts, cachedSystemFonts, SYMBOL_FONT_RE } from '../util.js';
+import { fontAccessButton, h, icon, ib, esc, uid, clamp, modal, pickFile, readAsDataURL, showMenu, hideMenu, selectionMenu, HL_COLORS, toast, TTS, getSystemFonts, cachedSystemFonts, SYMBOL_FONT_RE } from '../util.js';
 import { arrowHead, lineShapes, LINE_STYLES, scriptMetrics, cssFontFamily, textFontSpec, STD_FONTS } from './pdf-export.js';
 import { findParagraph, caretAtPoint, setTextCaret, renderParagraphText, readParagraphRuns, paragraphFirstLine, fitParagraphLines } from './pdf-paragraph.js';
 import { graphicsSvg } from './pdf-graphics.js';
@@ -11,8 +11,22 @@ const S = (tag, attrs = {}) => { const e = document.createElementNS(NS, tag); fo
 const PALETTE = ['#ffd400', '#ff6b6b', '#5fd068', '#4dabf7', '#b197fc', '#f783ac', '#ff922b', '#111111', '#ffffff'];
 const RECTLIKE = new Set(['rect', 'ellipse', 'whiteout', 'text', 'image']);
 
+const coverBackgroundsByCanvas = new WeakMap();
+
+const POLYGONS = {
+  triangle: [[0.5, 0], [1, 1], [0, 1]],
+  diamond: [[0.5, 0], [1, 0.5], [0.5, 1], [0, 0.5]],
+  pentagon: [[0.5, 0], [1, 0.38], [0.81, 1], [0.19, 1], [0, 0.38]],
+  hexagon: [[0.25, 0], [0.75, 0], [1, 0.5], [0.75, 1], [0.25, 1], [0, 0.5]],
+  star: [[0.5, 0], [0.62, 0.35], [1, 0.38], [0.7, 0.6], [0.81, 1], [0.5, 0.77], [0.19, 1], [0.3, 0.6], [0, 0.38], [0.38, 0.35]],
+  chevron: [[0, 0], [0.65, 0], [1, 0.5], [0.65, 1], [0, 1], [0.35, 0.5]],
+};
+function polygonPoints(vertices, x, y, w, h) {
+  return vertices.map(([u, v]) => [x + u * w, y + v * h].join(',')).join(' ');
+}
+
 export const TOOLS = [
-  { id: 'select', icon: 'cursor', title: 'Select text & annotations (V)', key: 'v' },
+  { id: 'select', icon: 'cursor', title: 'Select text and annotations · Drag on empty space to copy an area (V)', key: 'v' },
   { id: 'hand', icon: 'hand', title: 'Pan (H)', key: 'h' },
   { id: 'edittext', icon: 'edit', title: 'Edit (E)', key: 'e' },
   '|',
@@ -155,6 +169,21 @@ export class PdfTools {
     this.btns = {};
     for (const t of TOOLS) {
       if (t === '|') { grp = h('div', { class: 'group' }); container.append(grp); continue; }
+      if (['ellipse', 'line', 'arrow'].includes(t.id)) continue;
+      if (t.id === 'rect') {
+        const button = ib('shapes', 'Shapes', () => {
+          const r = button.getBoundingClientRect();
+          const items = TOOLS.filter(tool => ['rect','ellipse','line','arrow'].includes(tool.id))
+            .map(tool => ({ icon: tool.icon, label: tool.title.split(' (')[0], kbd: tool.key.toUpperCase(), run: () => this.setTool(tool.id) }));
+          for (const name of Object.keys(POLYGONS)) {
+            items.push({ icon: name, label: name[0].toUpperCase() + name.slice(1), run: () => this.setTool('rect', name) });
+          }
+          showMenu(r.left, r.bottom + 4, items);
+        }, { 'aria-haspopup': 'menu' });
+        for (const id of ['rect','ellipse','line','arrow']) this.btns[id] = button;
+        grp.append(button);
+        continue;
+      }
       const b = ib(t.icon, t.title, () => this.setTool(t.id));
       this.btns[t.id] = b; grp.append(b);
     }
@@ -162,7 +191,8 @@ export class PdfTools {
     this.setTool('select');
   }
 
-  async setTool(id) {
+  async setTool(id, polygon = null) {
+    this.polygon = polygon;
     // leave any in-progress text edit before the tool changes
     document.querySelector('.a-text[contenteditable="true"]')?.blur();
     // clicking the active tool again just closes its popover
@@ -172,9 +202,10 @@ export class PdfTools {
     else if (id === 'signature') { const src = await this.signatureDialog(); if (!src) return; await this.prepareImage(src, 180); }
     else if (id === 'stamp') { const src = await this.stampDialog(); if (!src) return; await this.prepareImage(src, 160); }
     else this.pending = null;
-    if (id !== this.tool) { this.app.clearGraphic(); }
+    const prevTool = this.tool;
+    if (id !== prevTool) { this.app.clearGraphic(); }
     this.tool = id;
-    for (const [k, b] of Object.entries(this.btns)) b.classList.toggle('on', k === id);
+    for (const button of new Set(Object.values(this.btns))) button.classList.toggle('on', button === this.btns[id]);
     this.btns.edittext.setAttribute('aria-pressed', String(id === 'edittext'));
     this.deselect();
     this.app.scrollEl.classList.toggle('hand', id === 'hand');
@@ -184,6 +215,9 @@ export class PdfTools {
     this.app.scrollEl.classList.toggle('edit-text-mode', id === 'edittext');
     for (const pv of this.app.views.values()) this.attachCapture(pv);
     this.renderPropbar(true);
+    if ((prevTool === 'edittext') !== (id === 'edittext') && this.app.sbTab === 'pages') {
+      this.app.sidebarRefresh?.();
+    }
     if (this.pending) toast('Click on a page to place it', '', 2000);
     if (id === 'edittext') toast('Click text to edit. Right-click a graphic for actions. Shift-click to select multiple.', '', 3200);
   }
@@ -381,7 +415,7 @@ export class PdfTools {
       this.sizeMenu = { btn: caret, menu }; this.closeOverlay = close;
     };
     const combo = h('div', { class: 'tf-combo' }, size, caret);
-    box.append(h('div', { class: 'tf-row' }, h('span', { class: 'tf-lbl' }, 'Font'), font,
+    box.append(h('div', { class: 'tf-row' }, h('span', { class: 'tf-lbl' }, 'Font'), font, fontAccessButton(font, fillSysFonts),
       h('span', { class: 'tf-lbl' }, 'Size'), combo,
       h('div', { class: 'group' },
         h('button', { class: 'ib', title: 'Decrease font size', html: '<span class="tf-aa"><span class="tf-a-sm">A</span><span class="tf-sign">−</span></span>', onclick: (e) => { e.preventDefault(); step(-1); } }),
@@ -579,11 +613,25 @@ export class PdfTools {
       paintImage({ ...a, src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(graphicsSvg([a]))}` }, a.id);
       if (a.foreground) paintImage(a.foreground);
     }
-    // white covers that hide original PDF text stay under every annotation
+    // Sample each cover on the current canvas. Artwork-preserving renders
+    // already contain the page colors, while ordinary canvases use CSS filters.
+    const canvas = pv.inner.querySelector('canvas.pc');
+    let backgrounds = canvas && coverBackgroundsByCanvas.get(canvas);
+    if (canvas && !backgrounds) {
+      backgrounds = new Map();
+      coverBackgroundsByCanvas.set(canvas, backgrounds);
+    }
     for (const a of list) if (a.type === 'text') {
       for (const [cx, cy, cw, ch] of a.covers || (a.cover ? [a.cover] : [])) {
-        const cov = h('div', { class: 'a-cover' });
-        Object.assign(cov.style, { position: 'absolute', left: cx * s + 'px', top: cy * s + 'px', width: cw * s + 'px', height: ch * s + 'px', background: a.coverColor || '#fff', pointerEvents: 'none', zIndex: '0' });
+        const cov = h('div', { class: 'a-cover text-cover' });
+        const bounds = [cx, cy, cw, ch];
+        const key = bounds.join(',');
+        let background = a.coverColor || '#fff';
+        if (canvas && !a.coverPoints) {
+          if (!backgrounds.has(key)) backgrounds.set(key, this.app.sampleColors(pv, ...bounds).bg);
+          background = backgrounds.get(key);
+        }
+        Object.assign(cov.style, { position: 'absolute', left: cx * s + 'px', top: cy * s + 'px', width: cw * s + 'px', height: ch * s + 'px', background, pointerEvents: 'none', zIndex: '0' });
         if (a.coverPoints) cov.style.clipPath = `polygon(${a.coverPoints.map(([x, y]) => `${(x - cx) * s}px ${(y - cy) * s}px`).join(',')})`;
         layer.append(cov);
       }
@@ -629,6 +677,11 @@ export class PdfTools {
           add(S('polyline', { points: a.points.map((p) => p.join(',')).join(' '), fill: 'none', stroke: a.color, 'stroke-width': a.width, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', opacity: op }), Math.max(10, a.width + 8));
           break;
         case 'rect': case 'whiteout':
+          if (a.vertices) {
+            add(S('polygon', { points: polygonPoints(a.vertices, a.x, a.y, a.w, a.h), fill: a.fill || 'none',
+              stroke: a.color, 'stroke-width': a.width, opacity: op }), a.fill ? 0 : 10);
+            break;
+          }
           add(S('rect', { class: a.type === 'whiteout' ? 'wo' : null, x: a.x, y: a.y, width: a.w, height: a.h, fill: a.type === 'whiteout' ? nightFill(a.fill || '#ffffff', this.app) : a.fill || 'none', stroke: a.type === 'whiteout' ? 'none' : a.color, 'stroke-width': a.width, opacity: a.type === 'whiteout' ? 1 : op, style: a.fill || a.type === 'whiteout' ? '' : 'pointer-events:stroke' }), a.fill || a.type === 'whiteout' ? 0 : 10);
           break;
         case 'ellipse':
@@ -812,7 +865,9 @@ export class PdfTools {
         if (ev.shiftKey && (this.tool === 'line' || this.tool === 'arrow')) { const ang = Math.round(Math.atan2(y2 - y1, x2 - x1) / (Math.PI / 4)) * (Math.PI / 4), len = Math.hypot(x2 - x1, y2 - y1); x2 = x1 + Math.cos(ang) * len; y2 = y1 + Math.sin(ang) * len; pts[1] = [x2, y2]; }
         const x = Math.min(x1, x2), y = Math.min(y1, y2), w = Math.abs(x2 - x1), hh = Math.abs(y2 - y1);
         svg.innerHTML = '';
-        if (this.tool === 'rect') shape = S('rect', { x, y, width: w, height: hh, fill: pr.fill || 'none', stroke: color, 'stroke-width': width, opacity: pr.opacity });
+        if (this.polygon) shape = S('polygon', { points: polygonPoints(POLYGONS[this.polygon], x, y, w, hh),
+          fill: pr.fill || 'none', stroke: color, 'stroke-width': width, opacity: pr.opacity });
+        else if (this.tool === 'rect') shape = S('rect', { x, y, width: w, height: hh, fill: pr.fill || 'none', stroke: color, 'stroke-width': width, opacity: pr.opacity });
         else if (this.tool === 'whiteout') shape = S('rect', { x, y, width: w, height: hh, fill: pr.fill || '#fff', stroke: '#5b5bd6', 'stroke-dasharray': '4 3', 'stroke-width': 1 });
         else if (this.tool === 'ellipse') shape = S('ellipse', { cx: x + w / 2, cy: y + hh / 2, rx: w / 2, ry: hh / 2, fill: pr.fill || 'none', stroke: color, 'stroke-width': width, opacity: pr.opacity });
         else { shape = S('g'); shape.append(S('line', { x1, y1, x2, y2, stroke: color, 'stroke-width': width, 'stroke-linecap': 'round' }));
@@ -832,7 +887,7 @@ export class PdfTools {
       const [x1, y1] = p0, [x2, y2] = pts[1];
       if (Math.hypot(x2 - x1, y2 - y1) < 3) return;
       if (this.tool === 'line' || this.tool === 'arrow') this.add(pv.key, { type: this.tool, x1, y1, x2, y2, color, width, opacity: pr.opacity });
-      else this.add(pv.key, { type: this.tool, x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1), color, fill: pr.fill, width, opacity: pr.opacity ?? 1 });
+      else this.add(pv.key, { type: this.tool, vertices: POLYGONS[this.polygon], x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1), color, fill: pr.fill, width, opacity: pr.opacity ?? 1 });
     };
     cap.addEventListener('pointermove', move); cap.addEventListener('pointerup', up); cap.addEventListener('pointercancel', up);
   }

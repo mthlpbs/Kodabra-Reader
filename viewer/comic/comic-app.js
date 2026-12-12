@@ -1,5 +1,6 @@
+import { wheelZoom, easedZoom } from '../zoom/gesture.js';
 // Comic reader: CBZ (JSZip), CBR / CB7 (libarchive.js WebAssembly)
-import { $, $$, h, ib, clamp, toast, showMenu, Library, kvGet, kvSet, startLens } from '../util.js';
+import { zoomControls, $, $$, h, ib, clamp, toast, showMenu, Library, kvGet, kvSet, startLens } from '../util.js';
 import { findVisiblePageIndex, computeSlotWindow, computeStripScrollLeft } from './comic-scroll.js';
 
 const IMG = /\.(jpe?g|png|gif|webp|avif|bmp)$/i;
@@ -130,6 +131,9 @@ class Comic {
       ib('right', 'Next', () => this.right()),
       h('span', { class: 'foot-rule' }),
       this.dockStripBtn);
+    this.reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+    this.zoomGroup = zoomControls(() => this.zoomMotion?.target ?? this.zoom ?? 1, value => this.zoomTo(value));
+    this.bar.append(this.zoomGroup);
     this.dock = h('div', { class: 'comic-dock', role: 'region', 'aria-label': 'Page navigation' }, this.stripWrap, this.bar);
     view.append(this.wrapEl, this.dock);
 
@@ -159,7 +163,8 @@ class Comic {
     const sbBtn = $('#btn-sidebar');
     if (sbBtn) sbBtn.hidden = true;
     this.stripBtn = ib('grid', 'Toggle page strip', () => this.set({ strip: !this.s.strip }));
-    right.append(ib('lens', 'Text recognition via Google Lens', () => startLens()), this.stripBtn, h('span', { class: 'sep' }));
+    const downloadActions = this.ctx.downloadButton ? [this.ctx.downloadButton] : [];
+    right.append(ib('lens', 'Text recognition via Google Lens', () => startLens()), this.stripBtn, ...downloadActions, h('span', { class: 'sep' }));
 
     // Downscaled concurrency-limited thumbnails
     this.thumbIO = new IntersectionObserver((ents) => {
@@ -182,6 +187,9 @@ class Comic {
     for (const btn of this.thumbs) this.thumbIO.observe(btn);
 
     this.wrapEl.addEventListener('click', (e) => {
+      // A second click after dismissing the strip must not turn a page.
+      if (e.detail > 1 && this.dismissedStrip) return;
+      this.dismissedStrip = this.s.strip;
       if (this.s.strip) {
         this.set({ strip: false });
         return;
@@ -191,19 +199,17 @@ class Comic {
       if (x < 0.35) this.left(); else if (x > 0.65) this.right();
     });
     this.wrapEl.addEventListener('wheel', (e) => {
-      if (e.ctrlKey) {
+      if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
-        let dy = e.deltaY;
-        if (e.deltaMode === 1) dy *= 16;
-        else if (e.deltaMode === 2) dy *= this.wrapEl.clientHeight || 800;
-        const k = Math.abs(dy) > 60 ? 0.0014 : 0.0032;
-        this.zoom = clamp((this.zoom || 1) * Math.exp(-dy * k), 0.3, 5);
-        this.applyZoom();
+        if (!e.deltaY) return;
+        const { factor, continuous } = wheelZoom(e, this.wrapEl.clientHeight);
+        this.zoomTo((this.zoomMotion?.target ?? this.zoom ?? 1) * factor, e.clientX, e.clientY, continuous);
         return;
       }
-      if (this.s.mode === 'vertical' || this.wrapEl.scrollHeight > this.wrapEl.clientHeight + 4) return;
+      if (this.s.mode === 'vertical' || this.wrapEl.scrollHeight > this.wrapEl.clientHeight + 4 ||
+          (this.wrapEl.scrollWidth > this.wrapEl.clientWidth && (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)))) return;
       e.preventDefault(); if (this.wl) return; this.wl = true; setTimeout(() => (this.wl = false), 250);
-      e.deltaY > 0 ? this.next() : this.prev();
+      (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) > 0 ? this.next() : this.prev();
     }, { passive: false });
     this.wrapEl.addEventListener('scroll', () => { if (this.s.mode === 'vertical') this.trackVertical(); }, { passive: true });
     this.wrapEl.addEventListener('contextmenu', (e) => {
@@ -216,6 +222,12 @@ class Comic {
     });
     addEventListener('keydown', this.onKey = (e) => {
       if (e.target.closest?.('input,textarea,select,[contenteditable=true]')) return;
+      if ((e.ctrlKey || e.metaKey) && ['+', '=', '-', '0'].includes(e.key)) {
+        e.preventDefault();
+        const base = this.zoomMotion?.target ?? this.zoom ?? 1;
+        this.zoomTo(e.key === '0' ? 1 : base * (e.key === '-' ? 1 / 1.15 : 1.15));
+        return;
+      }
       if (e.key === 'Escape' && this.s.strip) { e.preventDefault(); this.set({ strip: false }); return; }
       if (e.key === 'ArrowRight' || e.key === 'PageDown' || (e.key === ' ' && !e.shiftKey && this.s.mode !== 'vertical')) { e.preventDefault(); this.right(); }
       else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); this.left(); }
@@ -276,17 +288,58 @@ class Comic {
       if (this.s.strip) this.centerStripThumb(this.i, false);
       return;
     }
-    this.zoom = 1;
+    this.cancelZoom();
+    if ('fit' in p || 'mode' in p) this.zoom = 1;
+    this.zoomGroup?.refresh();
     this.syncControls();
     this.show(this.i, true);
   }
 
-  applyZoom() {
-    if (this.s.mode === 'vertical') {
-      this.pagesEl.style.setProperty('--comic-zoom', String(this.zoom || 1));
-      return;
+  zoomTo(value, x, y, continuous = false) {
+    const target = clamp(value, .3, 5);
+    const previous = this.zoomMotion;
+    if (target === (previous?.target ?? this.zoom ?? 1)) return;
+    const wrap = this.wrapEl, frame = wrap.getBoundingClientRect();
+    x ??= frame.left + wrap.clientWidth / 2;
+    y ??= frame.top + (wrap.clientHeight - this.dock.offsetHeight) / 2;
+    const anchor = previous && Math.hypot(previous.x - x, previous.y - y) <= 4 ? previous.anchor : null;
+    this.zoomMotion = { target, from: this.zoom || 1, x, y, anchor, start: performance.now(),
+      direct: continuous || this.reducedMotion.matches };
+    if (!this.zoomRaf) this.zoomRaf = requestAnimationFrame(this.animateZoom);
+  }
+
+  animateZoom = now => {
+    this.zoomRaf = 0;
+    const motion = this.zoomMotion;
+    if (!motion || !this.wrapEl.isConnected) return;
+    const { x, y, from, target, start, direct } = motion;
+    if (!motion.anchor) {
+      // Keep the same point on the same page even in a mixed-height vertical strip.
+      const hit = document.elementFromPoint(x, y)?.closest('.comic-v-slot, .comic-pages img');
+      const page = hit || (this.s.mode === 'vertical' && this.vSlots?.[this.i]) || this.pagesEl;
+      const box = page.getBoundingClientRect();
+      motion.anchor = { page, u: (x - box.left) / (box.width || 1), v: (y - box.top) / (box.height || 1) };
     }
-    $$('img', this.pagesEl).forEach((im) => { im.style.zoom = this.zoom || 1; });
+    const progress = direct ? 1 : clamp((now - start) / 150, 0, 1);
+    this.zoom = progress === 1 ? target : easedZoom(from, target, progress);
+    this.applyZoom();
+    const { page, u, v } = motion.anchor;
+    const box = page.getBoundingClientRect();
+    this.wrapEl.scrollLeft += box.left + u * box.width - x;
+    this.wrapEl.scrollTop += box.top + v * box.height - y;
+    if (progress < 1) this.zoomRaf = requestAnimationFrame(this.animateZoom);
+    else this.zoomMotion = null;
+  };
+
+  cancelZoom() {
+    cancelAnimationFrame(this.zoomRaf);
+    this.zoomRaf = 0;
+    this.zoomMotion = null;
+  }
+
+  applyZoom() {
+    this.zoomGroup?.refresh();
+    this.pagesEl.style.setProperty('--comic-zoom', String(this.zoom || 1));
   }
 
   next() { this.show(this.i + this.shown); }
@@ -381,6 +434,7 @@ class Comic {
   }
 
   async show(i, force) {
+    this.cancelZoom();
     i = clamp(i, 0, this.pages.length - 1);
     const s = this.s;
     if (s.mode === 'vertical') {
@@ -544,6 +598,7 @@ class Comic {
   onResize() {}
 
   async destroy() {
+    this.cancelZoom();
     const sbBtn = $('#btn-sidebar');
     if (sbBtn) sbBtn.hidden = false;
     removeEventListener('keydown', this.onKey);

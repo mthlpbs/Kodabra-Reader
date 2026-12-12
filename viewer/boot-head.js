@@ -51,10 +51,16 @@
     if (savedPage && PAGE_THEMES.has(savedPage)) pageChoice = savedPage;
   } catch {}
 
+  // Embedded readers can have partitioned localStorage. The host passes the current theme.
+  const launchTheme = new URLSearchParams(location.search).get('theme');
+  if (THEMES.has(launchTheme) && typeof window !== 'undefined' && window.top !== window) theme = launchTheme;
+
   const root = document.documentElement;
   root.dataset.theme = theme;
   root.dataset.pageChoice = pageChoice;
-  root.dataset.page = pageChoice === 'adaptive' ? theme : pageChoice;
+  const prefersDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches;
+  const adaptive = theme === 'black' ? 'black' : (prefersDark || theme === 'dark' ? 'dark' : 'light');
+  root.dataset.page = pageChoice === 'adaptive' ? adaptive : pageChoice;
 
   let fmt = '';
   let docTitle = '';
@@ -64,6 +70,7 @@
     const srcParam = params.get('src') || '';
     const pathParam = params.get('path') || '';
     const id = params.get('id') || '';
+    if (fileParam || id) root.dataset.openingDocument = 'true';
 
     fmt = extractFormat(fileParam) || extractFormat(srcParam) || extractFormat(pathParam);
     if (!fmt && id) {
@@ -79,6 +86,10 @@
     }
   } catch {}
 
+  if (root.dataset.openingDocument && fmt !== 'pdf' && document.querySelector) {
+    document.querySelector('meta[name="theme-color"]').content = prefersDark ? '#1a1a1e' : '#fbfbfd';
+    document.querySelector('meta[name="color-scheme"]').content = prefersDark ? 'only dark' : 'only light';
+  }
   document.title = docTitle ? `${docTitle} — Kodabra` : 'Kodabra Reader';
 
   const link = document.createElement('link');

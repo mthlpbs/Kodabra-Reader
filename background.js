@@ -1,7 +1,8 @@
 // kodabra Reader — background service worker
 // Context menus, Google web translate, dictionary lookups, text-to-speech, PDF auto-open.
 
-import { getSettings, setSettings } from './shared/settings.js';
+import { effectiveReaderTheme, getSettings, setSettings } from './shared/settings.js';
+import { canKeepLocalAddress } from './shared/original-file-address.js';
 import { warmShield, cosmeticCss, genericCss, filterUrls } from './lib/shield/engine.js';
 import { getElevenKey, synthesize, getSubscription, listSpeechModels, isFreePlan, limitReason, creditCost, resetDue } from './shared/eleven.js';
 
@@ -53,10 +54,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       }
       return;
     }
-    case 'ink-open-link': {
-      if (await openPdfInPlace(info.linkUrl)) return;
-      return chrome.tabs.create({ url: viewerUrl(info.linkUrl) });
-    }
+    case 'ink-open-link': return chrome.tabs.create({ url: viewerUrl(info.linkUrl) });
     case 'ink-open-page': return openPageInPlace(tab, info.pageUrl);
   }
 });
@@ -71,7 +69,7 @@ chrome.commands.onCommand.addListener((cmd) => {
 // drawn over the PDF instead (content/pdf-host.js). Other formats still open in a tab.
 const RULE_ID = 1001;
 const pdfUrl = (url) => /^https?:\/\/.+\.pdf(\?|#|$)/i.test(url || '') || /^file:\/\/.+\.pdf(\?|#|$)/i.test(url || '');
-const inPlaceFileUrl = (url) => pdfUrl(url) || /^file:\/\/.+\.txt(\?|#|$)/i.test(url || '');
+const inPlaceFileUrl = (url) => pdfUrl(url) || canKeepLocalAddress(url);
 const localReaderFileUrl = (url) => /^file:\/\/.+\.(?:epub|mobi|fb2|cbz|cbr|md|markdown|mdown|mkd|mkdn)(\?|#|$)/i.test(url || '');
 const normPdf = (url) => {
   try {
@@ -83,10 +81,33 @@ const normPdf = (url) => {
   }
 };
 
+const readerThemes = new Set(['light', 'sepia', 'parchment', 'dark', 'black']);
+const readerTheme = (value) => readerThemes.has(value) ? value : 'light';
+let pendingThemeSync = Promise.resolve();
+
+function syncCompanionTheme(theme) {
+  if (!/^win/i.test(navigator.platform || '')) return;
+  pendingThemeSync = pendingThemeSync.catch(() => {}).then(async () => {
+    const saved = await chrome.storage.session.get('companionReaderTheme');
+    if (saved.companionReaderTheme === theme) return;
+    const reply = await chrome.runtime.sendNativeMessage('com.kodabra.reader.companion', {
+      cmd: 'set_reader_theme', theme,
+    });
+    if (reply?.themeSaved) await chrome.storage.session.set({ companionReaderTheme: theme });
+  }).catch(() => {});
+}
+
 let autoOpenLocal = true;
-getSettings().then((s) => { autoOpenLocal = s?.autoOpenPdf !== false; }).catch(() => {});
-chrome.storage?.onChanged?.addListener((changes) => {
-  if (changes?.settings?.newValue) autoOpenLocal = changes.settings.newValue.autoOpenPdf !== false;
+getSettings().then((s) => {
+  autoOpenLocal = s?.autoOpenPdf !== false;
+  syncCompanionTheme(readerTheme(effectiveReaderTheme(s)));
+}).catch(() => {});
+chrome.storage?.onChanged?.addListener((changes, area) => {
+  if (area !== 'local' || !changes.settings?.newValue) return;
+  const { oldValue, newValue } = changes.settings;
+  autoOpenLocal = newValue.autoOpenPdf !== false;
+  const theme = readerTheme(effectiveReaderTheme(newValue));
+  if (!oldValue || readerTheme(effectiveReaderTheme(oldValue)) !== theme) syncCompanionTheme(theme);
 });
 
 const recentLocalOpens = new Map();
@@ -113,17 +134,29 @@ async function updatePdfRule() {
   catch (e) { console.warn('PDF rule update failed', e); }
 }
 
-async function openPdfInPlace(url) {
-  if (!inPlaceFileUrl(url)) return false;
-  await chrome.storage.session.set({ kodabraForceUrl: url });
-  await chrome.tabs.create({ url });
-  return true;
+const forceReaderKey = (tabId) => 'kodabraForceUrl:' + tabId;
+async function openOriginalFileAddress(tabId, url, id) {
+  if (!canKeepLocalAddress(url)) return false;
+  if (!(await chrome.extension.isAllowedFileSchemeAccess())) return false;
+  const key = forceReaderKey(tabId);
+  await chrome.storage.session.set({ [key]: { url, id } });
+  try {
+    await chrome.tabs.update(tabId, { url });
+    return true;
+  } catch (error) {
+    await chrome.storage.session.remove(key);
+    throw error;
+  }
 }
+chrome.tabs.onRemoved.addListener((tabId) => {
+  void chrome.storage.session.remove(forceReaderKey(tabId)).catch(() => {});
+});
 
 async function openPageInPlace(tab, url) {
   if (inPlaceFileUrl(url) && tab?.id && !url.startsWith('chrome-extension:')) {
     try {
-      await chrome.tabs.sendMessage(tab.id, { type: 'kodabra:showReader' });
+      const { theme } = await getSettings();
+      await chrome.tabs.sendMessage(tab.id, { type: 'kodabra:showReader', theme: readerTheme(theme) });
       return;
     } catch { /* this page has no reader host */ }
   }
@@ -158,18 +191,11 @@ async function handleTrampolineTab(tabId, url) {
       try {
         const sp = new URLSearchParams(localHandoff[2]);
         const src = sp.get('src');
-        if (src && inPlaceFileUrl(src)) {
-          const allowed = await chrome.extension.isAllowedFileSchemeAccess().catch(() => false);
-          if (allowed) {
-            if (!markTrampoline(tabId, s)) return true;
-            await chrome.storage.session.set({ kodabraForceUrl: src });
-            await chrome.tabs.update(tabId, { url: src });
-            return true;
-          }
-        }
         const file = sp.get('file');
+        const preserveAddress = canKeepLocalAddress(src);
+        if ((preserveAddress || file) && !markTrampoline(tabId, s)) return true;
+        if (preserveAddress && await openOriginalFileAddress(tabId, src)) return true;
         if (file) {
-          if (!markTrampoline(tabId, s)) return true;
           const next = chrome.runtime.getURL('viewer/viewer.html') +
             '?file=' + encodeURIComponent(file) +
             (src ? '&src=' + encodeURIComponent(src) : '');
@@ -404,13 +430,11 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
           // A library document that has a real address: reopen it there, so the address bar shows the file path / URL.
           const own = new URL(viewerUrl());
           const senderUrl = new URL(sender.url);
-          if (sender.id !== chrome.runtime.id || sender.tab?.id == null || !inPlaceFileUrl(msg.url) ||
+          if (sender.id !== chrome.runtime.id || sender.tab?.id == null || !canKeepLocalAddress(msg.url) ||
               senderUrl.protocol !== own.protocol || senderUrl.host !== own.host || senderUrl.pathname !== own.pathname) {
             return reply({ ok: false, error: 'Cannot open this file in place' });
           }
-          await chrome.storage.session.set({ kodabraForceUrl: msg.url });
-          await chrome.tabs.update(sender.tab.id, { url: msg.url });
-          return reply({ ok: true });
+          return reply({ ok: await openOriginalFileAddress(sender.tab.id, msg.url, msg.id) });
         }
         case 'shield:warm': warmShield(); return reply({ ok: true });
         case 'shield:cosmetics': return reply({ ok: true, css: await cosmeticCss(msg.url) });
@@ -418,11 +442,16 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         case 'shield:filter': return reply({ ok: true, blocked: await filterUrls(msg.url, msg.lines) });
         case 'kodabra:shouldOpenPdf': {
           // The PDF page cannot use chrome.storage, so the decision is made here.
-          const url = msg.url || sender.tab?.url || '';
-          const session = await chrome.storage.session.get('kodabraForceUrl');
-          const forced = !!session.kodabraForceUrl && normPdf(session.kodabraForceUrl) === normPdf(url);
-          if (forced) chrome.storage.session.remove('kodabraForceUrl');
-          return reply({ ok: true, show: s.autoOpenPdf !== false || forced });
+          const key = forceReaderKey(sender.tab?.id);
+          const url = sender.url || sender.tab?.url || '';
+          const saved = (await chrome.storage.session.get(key))[key];
+          const forced = !!saved && normPdf(saved.url) === normPdf(url);
+          return reply({
+            ok: true,
+            show: s.autoOpenPdf !== false || forced,
+            theme: readerTheme(effectiveReaderTheme(s)),
+            id: forced ? saved.id : undefined,
+          });
         }
         default: return reply({ ok: false, error: 'unknown message' });
       }

@@ -2,6 +2,7 @@
 // Book = { title, author, lang, cover, chapters:[{title, node:HTMLElement, text}], toc:[{title, ch, anchor, level}], urls:[] }
 import { esc } from '../util.js';
 import { readerStyleValue } from './book-style.js';
+import { openEpubPackage, readEpubProperties } from './epub-package.js';
 export { readerStyleValue };
 
 const KEEP_CSS = new Set(['text-align', 'font-style', 'font-weight', 'font-variant', 'text-indent', 'text-transform', 'vertical-align',
@@ -79,11 +80,8 @@ const imgType = (b) => b[0] === 0xff && b[1] === 0xd8 ? 'image/jpeg' : b[0] === 
 
 /* ======================= EPUB ======================= */
 export async function parseEpub(buf) {
-  const zip = await JSZip.loadAsync(buf);
+  const { zip, text, xml, opf, opfPath, fileOf } = await openEpubPackage(buf);
   const urls = [];
-  const fileOf = (p) => zip.file(p) || zip.file(decodeURIComponent(p)) || zip.file(Object.keys(zip.files).find((k) => k.toLowerCase() === p.toLowerCase()) || '\0');
-  const text = async (p) => { const f = fileOf(p); if (!f) throw new Error('Missing file in EPUB: ' + p); return f.async('string'); };
-  const xml = (s, type = 'application/xml') => new DOMParser().parseFromString(s, type);
   const resolve = (base, rel) => { try { return decodeURIComponent(new URL(rel, 'http://e/' + base).pathname.slice(1)); } catch { return rel; } };
   const dir = (p) => p.includes('/') ? p.slice(0, p.lastIndexOf('/') + 1) : '';
 
@@ -92,10 +90,7 @@ export async function parseEpub(buf) {
     const uris = [...enc.matchAll(/CipherReference[^>]*URI=["']([^"']+)["']/g)].map((m) => m[1]);
     if (uris.some((u) => !/\.(ttf|otf|woff2?)$/i.test(u))) throw new Error('This EPUB is DRM-protected and cannot be opened.');
   }
-  const container = xml(await text('META-INF/container.xml'));
-  const opfPath = container.querySelector('rootfile')?.getAttribute('full-path');
-  if (!opfPath) throw new Error('Invalid EPUB (no package file)');
-  const opf = xml(await text(opfPath)); const base = dir(opfPath);
+  const base = dir(opfPath);
   const q = (sel) => opf.getElementsByTagNameNS('*', sel);
   const title = q('title')[0]?.textContent?.trim() || '';
   const author = [...q('creator')].map((e) => e.textContent.trim()).filter(Boolean).join(', ');
@@ -233,7 +228,7 @@ export async function parseEpub(buf) {
   for (const t of toc) if (t.anchor == null && chapters[t.ch] && /^Section \d+$/.test(chapters[t.ch].title)) chapters[t.ch].title = t.title;
   if (!toc.length) chapters.forEach((c, i) => toc.push({ title: c.title, ch: i, anchor: null, level: 0 }));
   const fixedLayout = defaultFixedLayout || chapters.every((c) => c.fixedLayout);
-  return { title, author, lang, cover, chapters, toc, urls, hasPublisherCss: chapters.some((c) => c.css), fixedLayout };
+  return { title, author, lang, cover, chapters, toc, urls, hasPublisherCss: chapters.some((c) => c.css), fixedLayout, properties: readEpubProperties(opf) };
 }
 
 /* ======================= MOBI / PRC / AZW (MOBI6) ======================= */

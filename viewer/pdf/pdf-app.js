@@ -1,14 +1,18 @@
+import { printPdfFrame, printPdfImages } from './pdf-print.js';
 // PDF viewer + editor
-import { $, $$, h, icon, ib, esc, uid, clamp, toast, loading, modal, prompt, pickFile, readAsDataURL, downloadBlob, showMenu, selectionMenu, TTS, Library, PAGE_THEMES, startLens, formatIconUrl, openSettingsPanel, getSettings, findBar, paintFindSteps, revealFindResult } from '../util.js';
+import { zoomControls, $, $$, h, icon, ib, esc, setSmoothText, attachHeaderHoverCard, uid, clamp, toast, loading, modal, prompt, pickFile, readAsDataURL, downloadBlob, showMenu, hideMenu, selectionMenu, TTS, Library, PAGE_THEMES, startLens, openSettingsPanel, getSettings, setSettings, findBar, paintFindSteps, revealFindResult, placeAnchoredPop } from '../util.js';
+import { showDocumentProperties } from '../document-properties.js';
+import { loadPdfJs, readPdfProperties } from './pdf-document.js';
 import { PdfTools, bbox } from './pdf-tools.js';
 import { buildPdf } from './pdf-export.js';
 import { collectGraphics, graphicAt, graphicAsset, graphicBounds, graphicsSvg, renderGraphicRegion, findGraphicClusterAt } from './pdf-graphics.js';
 import { outlineLabelAt, readOutlineLabel } from './pdf-outline-text.js';
 import { findTables, tableBorderAt, tableMarkdown } from './pdf-table.js';
-import { imageCanvas, imageCopyMenu } from './pdf-image-copy.js';
+import { copyReaderArea, imageCanvas, imageCopyMenu } from './pdf-image-copy.js';
 import { PdfReferences } from './pdf-references.js';
 import { openWebPage, linksOpenInSheet, rememberLinksInSheet, hyperlinkMenuItem } from '../web-search.js';
-import { renderTocTree } from '../toc-tree.js';
+import { outlineDestinations, outlinePositions, sectionAt } from './pdf-outline.js';
+import { renderTocTree, pdfTitleText, setTocNodeExpanded, findOutlineSectionRange } from '../toc-tree.js';
 
 const VECTOR_TOOLS = new Set(['select', 'edittext']);
 
@@ -23,14 +27,6 @@ function isSvgVector(graphic) {
 }
 
 let pdfjsLib;
-async function loadPdfJs() {
-  if (pdfjsLib) return pdfjsLib;
-  try { pdfjsLib = await import('../../lib/pdfjs/pdf.min.mjs'); }
-  catch { throw new Error('PDF engine not installed. Run setup.ps1 (Windows) or setup.sh in the extension folder, then reload the extension.'); }
-  pdfjsLib.GlobalWorkerOptions.workerSrc = chrome.runtime.getURL('lib/pdfjs/pdf.worker.min.mjs');
-  return pdfjsLib;
-}
-
 export async function open(ctx) { const app = new PdfApp(ctx); await app.init(); return app; }
 
 /* ---------- font helpers for "edit text" ---------- */
@@ -119,34 +115,47 @@ class PdfApp {
 
   /* ================= init ================= */
   async init() {
-    const lib = await loadPdfJs();
     const pdf = await this.loadPdf(this.ctx.bytes.slice());
     this.state.docs.push({ pdf, bytes: this.ctx.bytes.slice(), name: this.ctx.name });
     this.state.pages = await this.pagesFor(0, pdf);
 
     const meta = await pdf.getMetadata().catch(() => null);
-    const title = meta?.info?.Title?.trim();
+    const title = pdfTitleText(meta?.info?.Title);
+    this.pdfTitle = (title && title.length > 2 && !/^untitled|^microsoft word/i.test(title))
+      ? title
+      : this.ctx.name.replace(/\.pdf$/i, '');
     if (title && title.length > 2 && !/^untitled|^microsoft word/i.test(title)) this.ctx.setTitle(title, meta.info.Author);
     await chrome.storage.local.remove('pdfdraft:' + this.ctx.id);
 
     this.outline = await pdf.getOutline().catch(() => null);
     if (this.outline?.length) this.sbTab = 'outline';
+    this.outlineIndex = [];
+    this.manualBranches = new Set();
+    this.outlineByItem = new Map();
+    this.keepArtworkColors = !!(await getSettings()).keepPdfArtworkColors;
     this.buildUI();
+    this.pageColorObserver = new MutationObserver(() => {
+      if (this.keepArtworkColors) this.rerenderVisible();
+    });
+    this.pageColorObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-page'] });
     this.layout();
     this.snapshot();
-    this.saved = this.serial();
+    this.originalState = this.saved = this.serial();
     this.syncDirty();
     const last = (await Library.meta(this.ctx.id))?.page;
     requestAnimationFrame(() => { if (last && last < this.state.pages.length) this.goTo(last, false); });
-    this.makeCover();
+    this.cover = this.makeCover();
+    if (this.outline?.length) void this.indexOutline();
   }
 
   async loadPdf(data) {
+    pdfjsLib = await loadPdfJs();
     const task = pdfjsLib.getDocument({
       data, isEvalSupported: false, enableXfa: true, fontExtraProperties: true,
       standardFontDataUrl: chrome.runtime.getURL('lib/pdfjs/standard_fonts/'),
     });
     task.onPassword = async (update, reason) => {
+      if (!this.state.docs.length) this.passwordProtected = true;
       const pw = await prompt(reason === 2 ? 'Wrong password — try again' : 'This PDF is password-protected', '', { placeholder: 'Password' });
       if (pw == null) task.destroy(); else update(pw);
     };
@@ -167,7 +176,9 @@ class PdfApp {
       const page = await this.state.docs[0].pdf.getPage(1); const vp = page.getViewport({ scale: 240 / page.getViewport({ scale: 1 }).width });
       const c = h('canvas', { width: vp.width, height: vp.height });
       await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
-      this.ctx.setCover(c.toDataURL('image/jpeg', 0.8));
+      const cover = c.toDataURL('image/jpeg', 0.8);
+      void this.ctx.setCover(cover);
+      return cover;
     } catch { /* ignore */ }
   }
 
@@ -190,45 +201,68 @@ class PdfApp {
       { icon: 'speak', label: 'Read aloud from this page', run: () => this.readAloud() },
       { icon: 'print', label: 'Print (Ctrl+P)', run: () => this.print() },
     ];
+    this.appearanceBtn = h('button', {
+      class: 'ib',
+      html: icon('text-size'),
+      title: 'Appearance',
+      'aria-haspopup': 'dialog',
+      'aria-expanded': 'false',
+      onclick: () => this.appearancePop(),
+    });
+    const downloadActions = this.ctx.downloadButton ? [this.ctx.downloadButton] : [];
     right.append(this.undoBtn, this.redoBtn, h('span', { class: 'sep pdf-regular-action' }),
       ...this.readerActions.map(({ icon, label, run }) => ib(icon, label, run, { class: 'ib pdf-regular-action' })),
-      this.saveBtn, this.moreBtn);
+      this.saveBtn, ...downloadActions, this.appearanceBtn, this.moreBtn);
 
-    this.pageInput = h('input', { class: 'page-input', value: 1, inputmode: 'numeric', 'aria-label': 'Page number' });
-    this.pageInput.onchange = () => this.goTo(clamp(+this.pageInput.value - 1, 0, this.state.pages.length - 1));
-    this.pageCount = h('span', { class: 'foot-of' });
-    this.zoomBtn = h('button', { class: 'zoom-val', title: 'Zoom', onclick: (e) => this.zoomMenu(e) });
-    this.spreadBtn = ib('pages', 'Two-page view', () => {
-      this.spread = !this.spread;
-      this.spreadBtn.classList.toggle('on', this.spread);
-      this.pagesEl.classList.toggle('spread', this.spread);
-      this.setZoomMode(this.zoomMode);
-      if (!this.zoomMotion) this.rerenderVisible();
+    this.spread = Boolean(this.spread);
+    this.head = h('div', { class: 'reader-head pdf-head' }, this.headL = h('span'), this.headR = h('span'));
+    this.pageBtn = h('button', {
+      type: 'button',
+      class: 'cap-page-btn',
+      title: 'Click to jump to page',
+      onclick: () => this.openPageJump(),
+    }, '1 / 1');
+    this.pageJumpInput = h('input', {
+      type: 'text',
+      class: 'cap-page-jump',
+      inputmode: 'numeric',
+      'aria-label': 'Jump to page number',
+      hidden: true,
     });
-    this.pageControls = h('div', { class: 'foot-cluster pdf-bottom-controls pdf-bottom-left', role: 'group', 'aria-label': 'Pages' },
-        ib('left', 'Previous page', () => this.goTo(this.cur - 1)),
-        h('label', { class: 'foot-page' }, this.pageInput, this.pageCount),
-        ib('right', 'Next page', () => this.goTo(this.cur + 1)));
-    this.zoomControls = h('div', { class: 'foot-cluster pdf-bottom-controls pdf-bottom-right', role: 'group', 'aria-label': 'Zoom' },
-        ib('zoom-out', 'Zoom out (Ctrl+-)', () => this.zoomBy(1 / 1.15)),
-        this.zoomBtn,
-        ib('zoom-in', 'Zoom in (Ctrl+=)', () => this.zoomBy(1.15)),
-        h('span', { class: 'foot-rule' }),
-        ib('fit-w', 'Fit width', () => this.setZoomMode('width')),
-        ib('fit-p', 'Fit page', () => this.setZoomMode('page')),
-        this.spreadBtn);
-
-    this.minimalPageCount = h('span', { class: 'pdf-minimal-page-count' });
-    this.minimalControls = h('div', { class: 'foot-cluster pdf-bottom-controls pdf-bottom-right', role: 'group', 'aria-label': 'Page and fit controls', hidden: true },
-      this.minimalPageCount,
-      ib('fit-w', 'Fit width', () => this.setZoomMode('width')),
-      ib('fit-p', 'Fit page', () => this.setZoomMode('page')));
-    view.append(this.pageControls, this.zoomControls, this.minimalControls);
+    this.pageJumpInput.onkeydown = (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); this.commitPageJump(true); }
+      else if (e.key === 'Escape') { e.preventDefault(); this.commitPageJump(false); }
+    };
+    this.pageJumpInput.onblur = () => this.commitPageJump(false);
+    this.fitWBtn = ib('fit-w', 'Fit width', () => this.setZoomMode('width'));
+    this.fitPBtn = ib('fit-p', 'Fit page', () => this.setZoomMode('page'));
+    this.navCapsule = h('div', { class: 'reader-nav-capsule pdf-capsule', role: 'region', 'aria-label': 'Page and fit controls' },
+      ib('left', 'Previous page', () => this.goTo(this.cur - 1)),
+      h('div', { class: 'cap-page-wrap' }, this.pageBtn, this.pageJumpInput),
+      ib('right', 'Next page', () => this.goTo(this.cur + 1)),
+      h('span', { class: 'foot-rule' }),
+      this.fitWBtn,
+      this.fitPBtn);
+    this.zoomGroup = zoomControls(() => this.displayScale || this.scale || 1, scale => this.zoom(scale));
+    this.navCapsule.append(this.zoomGroup);
+    view.append(this.head, this.navCapsule);
+    const docTitleEl = $('#doc-title');
+    this.headerHoverCard = attachHeaderHoverCard(docTitleEl, () => this.buildHeaderInfoNodes());
     this.buildSidebar();
     this.ctx.toggleSidebar(false);
 
     // scrolling / current page
     this.scrollEl.addEventListener('scroll', () => this.onScroll(), { passive: true });
+    const interrupt = () => { this.pageJump = null; };
+    this.scrollEl.addEventListener('wheel', interrupt, { passive: true });
+    this.scrollEl.addEventListener('pointerdown', interrupt, { passive: true });
+    this.scrollEl.addEventListener('scrollend', () => {
+      const jump = this.pageJump;
+      if (jump && !jump.arrived && Math.abs(this.scrollEl.scrollTop - jump.top) > 1) {
+        this.pageJump = null;
+        this.onScroll();
+      }
+    });
     this.io = new IntersectionObserver((ents) => { for (const e of ents) if (e.isIntersecting) this.renderPage(this.views.get(e.target.dataset.key)); }, { root: this.scrollEl, rootMargin: '300px 0px' });
 
     // Chromium also reports trackpad pinch as Ctrl+wheel.
@@ -374,6 +408,17 @@ class PdfApp {
     };
     this.scrollEl.addEventListener('pointerdown', (e) => {
       if (e.button !== 0 || e.defaultPrevented) { stop(); return; }
+      const page = e.target.closest('.pdf-page');
+      const interactive = e.target.closest('a, button, input, select, textarea, [contenteditable=true], [data-id], .sel-box, .gh');
+      const text = e.target.closest('.textLayer span');
+      if (page && this.tools.tool === 'select' && e.isPrimary && e.pointerType !== 'touch' &&
+          !interactive && !e.ctrlKey && !e.metaKey && !e.shiftKey && (!text || e.altKey)) {
+        stop();
+        e.preventDefault();
+        getSelection()?.removeAllRanges();
+        this.copyArea(e);
+        return;
+      }
       resetLayer();
       this.dragSelecting = !!e.target.closest('.textLayer') && !this.scrollEl.classList.contains('hand');
       if (!this.dragSelecting) return;
@@ -403,7 +448,7 @@ class PdfApp {
   key(e) {
     if (e.target.closest?.('input,textarea,select,[contenteditable=true]')) return;
     const k = e.key.toLowerCase(), c = e.ctrlKey || e.metaKey;
-    if (this.minimalReader && c && ['z', 'y', 's'].includes(k)) { e.preventDefault(); return; }
+    if (this.minimalReader && c && k === 's' && !this.dirty) { e.preventDefault(); return; }
     if (e.key === 'Escape') { this.clearGraphic(); }
     else if (c && k === 'z' && !e.shiftKey) { e.preventDefault(); this.undo(); }
     else if (c && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); this.redo(); }
@@ -443,8 +488,7 @@ class PdfApp {
     this.scrollEl.scrollTop = Math.max(0, pv.outer.offsetTop + offset - 8);
     this.scrollEl.scrollLeft = anchor.left || 0;
     this.cur = i;
-    this.pageInput.value = i + 1;
-    this.syncMinimalPageCount();
+    this.syncThumb();
   }
   restoreScroll(anchor) {
     if (!anchor) return;
@@ -453,6 +497,8 @@ class PdfApp {
     requestAnimationFrame(() => requestAnimationFrame(apply));
   }
   layout(focus) {
+    this.pageJump = null;
+    if (this.outlineRows) this.remapOutline();
     this.finishZoom();
     this.clearGraphic();
     const anchor = this.captureScroll();
@@ -471,9 +517,9 @@ class PdfApp {
       this.pagesEl.append(outer);
       this.io.observe(outer);
     });
-    this.pageCount.textContent = 'of ' + this.state.pages.length;
-    this.zoomBtn.textContent = Math.round(this.scale * 100) + '%';
     this.cur = clamp(keepPage, 0, this.state.pages.length - 1);
+    this.syncZoomUi(this.scale);
+    this.syncProgressDock();
     if (focus != null) {
       const target = clamp(focus, 0, this.state.pages.length - 1);
       if (anchor) this.placeScroll(anchor);
@@ -511,6 +557,7 @@ class PdfApp {
   }
   setZoomMode(mode, silent) {
     this.zoomMode = mode;
+    this.syncZoomUi();
     const s = this.computeScale(mode);
     if (silent && Math.abs(s - (this.zoomMotion?.target ?? this.scale)) < 0.005) return;
     this.animateScale(s);
@@ -520,6 +567,7 @@ class PdfApp {
   }
   zoom(scale) {
     this.zoomMode = 'custom';
+    this.syncZoomUi();
     this.animateScale(clamp(scale, 0.1, 8));
   }
   pinchBy(factor, point) {
@@ -531,6 +579,7 @@ class PdfApp {
 
     const samePoint = previous?.anchor && previous?.point && Math.hypot(previous.point.x - point.x, previous.point.y - point.y) <= 4;
     this.zoomMode = 'custom';
+    this.syncZoomUi();
     this.zoomMotion = { pinch: true, target, current, point, anchor: samePoint ? previous.anchor : null };
     if (!previous) {
       this.cancelRenders();
@@ -556,7 +605,7 @@ class PdfApp {
     };
     if (!previous) this.cancelRenders();
     this.scrollEl.classList.add('zooming');
-    this.zoomBtn.textContent = Math.round(target * 100) + '%';
+    this.syncZoomUi(target);
     if (!this.zoomRaf) this.zoomRaf = requestAnimationFrame(this.animateZoom);
   }
   animateZoom = (now) => {
@@ -565,12 +614,13 @@ class PdfApp {
     motion.anchor ??= this.captureZoomAnchor(motion.point);
     if (motion.pinch) {
       motion.current = motion.target;
-      this.zoomBtn.textContent = Math.round(motion.current * 100) + '%';
+      this.syncZoomUi(motion.current);
     } else {
       motion.start ??= Math.max(motion.requested, now - 16);
       const progress = clamp((now - motion.start) / 150, 0, 1);
       if (progress === 1) { this.applyScale(motion.target, motion.anchor); return; }
       motion.current = motion.from * (motion.target / motion.from) ** (1 - (1 - progress) ** 3);
+      this.syncZoomUi(motion.current);
       this.zoomRaf = requestAnimationFrame(this.animateZoom);
     }
     // Resize outer boxes via CSS vars and scale .inner on the compositor without reflowing page contents.
@@ -622,7 +672,7 @@ class PdfApp {
     if (changed) for (const pv of this.views.values()) this.sizeView(pv);
     this.placeZoomAnchor(anchor);
     this.scrollEl.classList.remove('zooming');
-    this.zoomBtn.textContent = Math.round(s * 100) + '%';
+    this.syncZoomUi(s);
     this.pruneOffscreenViews();
     this.rerenderVisible(changed);
     this.onScroll();
@@ -653,12 +703,14 @@ class PdfApp {
     const rotated = (pv.entry.rot || 0) % 180 !== 0;
     const pixelWidth = rotated ? yPixels : xPixels;
     const pixelHeight = rotated ? xPixels : yPixels;
-    const limit = Math.min(1, Math.sqrt(16e6 / (pixelWidth * pixelHeight)));
+    // Give fractional zoom enough samples for thin strokes while bounding large pages.
+    const limit = Math.min(Math.max(1, 2 / dpr), Math.sqrt(16e6 / (pixelWidth * pixelHeight)));
     const width = Math.max(1, Math.floor(pixelWidth * limit));
     const height = Math.max(1, Math.floor(pixelHeight * limit));
     const wantLayers = scale >= 0.3 || !!this.search.q;
-    const key = `${scale}:${width}:${height}:${wantLayers ? 1 : 0}`;
-    return { key, scale, width, height, wantLayers };
+    const artworkTheme = this.keepArtworkColors ? document.documentElement.dataset.page : null;
+    const key = `${scale}:${width}:${height}:${wantLayers ? 1 : 0}:${artworkTheme}`;
+    return { key, scale, width, height, wantLayers, artworkTheme };
   }
 
   cancelRenders() {
@@ -698,7 +750,11 @@ class PdfApp {
   }
 
   pruneOffscreenViews() {
-    const MAX_RENDERED = 12;
+    const pixels = [...this.renderedViews].reduce((sum, pv) => {
+      const canvas = pv.inner.querySelector('canvas.pc');
+      return sum + (canvas ? canvas.width * canvas.height : 0);
+    }, 0);
+    const MAX_RENDERED = Math.max(3, Math.min(12, Math.floor(40e6 * this.renderedViews.size / Math.max(1, pixels))));
     if (this.renderedViews.size <= MAX_RENDERED) return;
     const r = this.scrollEl.getBoundingClientRect();
     const margin = Math.max(1200, r.height * 1.5);
@@ -808,15 +864,45 @@ class PdfApp {
     try {
       const canvas = h('canvas', { class: 'pc', width, height });
       const context = canvas.getContext('2d', { willReadFrequently: true });
+      const paper = render.artworkTheme && {
+        dark: '#1a1a1e', black: '#000000', sepia: '#d7b98a', parchment: '#f6efe0', light: '#ffffff',
+      }[render.artworkTheme];
+      if (paper) {
+        canvas.classList.add('original-artwork');
+        if (['dark', 'black'].includes(render.artworkTheme)) {
+          // PDF.js may paint one glyph at a time. Convert each distinct ink
+          // once instead of allocating a filtered drawing surface per glyph.
+          const inks = new Map();
+          for (const [method, style] of [['fillText', 'fillStyle'], ['strokeText', 'strokeStyle']]) {
+            const paint = context[method].bind(context);
+            context[method] = (...args) => {
+              const original = context[style];
+              if (typeof original !== 'string') return paint(...args);
+              if (!inks.has(original)) {
+                // Canvas serializes opaque sRGB inks as #rrggbb.
+                let ink = original;
+                if (/^#[\da-f]{6}$/i.test(original)) {
+                  const rgb = [1, 3, 5].map(i => parseInt(original.slice(i, i + 2), 16));
+                  const luminance = .213 * rgb[0] + .715 * rgb[1] + .072 * rgb[2];
+                  ink = 'rgb(' + rgb.map(channel => Math.round(255 + channel - 2 * luminance)).join(' ') + ')';
+                }
+                inks.set(original, ink);
+              }
+              context[style] = inks.get(original);
+              try { return paint(...args); } finally { context[style] = original; }
+            };
+          }
+        }
+      }
       if (entry.src < 0) {
-        context.fillStyle = '#fff';
+        context.fillStyle = paper || '#fff';
         context.fillRect(0, 0, width, height);
       } else {
         const page = await this.getPage(entry);
         if (!isCurrent()) return;
         const vp = page.getViewport({ scale: s });
         const transform = [width / vp.width, 0, 0, height / vp.height, 0, 0];
-        const task = page.render({ canvasContext: context, viewport: vp, transform, annotationMode: pdfjsLib.AnnotationMode.ENABLE_FORMS });
+        const task = page.render({ canvasContext: context, viewport: vp, transform, background: paper || undefined, annotationMode: pdfjsLib.AnnotationMode.ENABLE_FORMS });
         render.cancel = () => task.cancel();
         await task.promise;
         render.cancel = null;
@@ -849,6 +935,7 @@ class PdfApp {
       const needAnnot = !pv.annotLayer;
       if (needAnnot) { pv.annotLayer = h('div', { class: 'annot-layer' }); inner.append(pv.annotLayer); }
       if (needAnnot || prevScale !== s) this.tools.attachCapture(pv);
+      else if (pv.annotLayer.querySelector('.text-cover')) this.tools.render(pv);
       if (this.search.q && wantLayers) this.paintSearch(pv);
       else if (!this.search.q) inner.querySelectorAll('.hl-search').forEach((el) => el.remove());
     } catch (e) {
@@ -973,12 +1060,12 @@ class PdfApp {
     return { key: entry.key, x: px, y: py };
   }
 
-  async goToDest(src, dest) {
+  async goToDest(src, dest, item) {
     try {
       const target = await this.resolveDest(src, dest);
       if (!target) return;
       const index = this.state.pages.findIndex(p => p.key === target.key);
-      if (index >= 0) this.goTo(index, true, Math.max(0, target.y * this.scale - 20));
+      if (index >= 0) this.goTo(index, true, { yOffset: Math.max(0, target.y * this.scale - 20), item });
     } catch (e) { console.warn(e); }
   }
 
@@ -987,6 +1074,17 @@ class PdfApp {
     if (this.zoomMotion || this.dragSelecting) return;
     this.sr = requestAnimationFrame(() => {
       if (this.zoomMotion || this.dragSelecting) return;
+      // Intermediate frames of a requested jump are not new reading positions.
+      const jump = this.pageJump;
+      if (jump) {
+        const atTarget = Math.abs(this.scrollEl.scrollTop - jump.top) <= 1;
+        if (atTarget || !jump.arrived) {
+          jump.arrived = atTarget;
+          this.pruneOffscreenViews();
+          return;
+        }
+        this.pageJump = null;
+      }
       const mid = this.scrollEl.getBoundingClientRect().top + this.scrollEl.clientHeight * 0.35;
       let best = this.cur || 0, bestD = Infinity;
       this.state.pages.forEach((p, i) => {
@@ -996,42 +1094,158 @@ class PdfApp {
       });
       this.references?.updateReadingPage(best);
       if (best !== this.cur) {
-        this.cur = best; this.pageInput.value = best + 1;
+        this.cur = best;
         this.syncThumb();
         this.ctx.saveProgress((best + 1) / this.state.pages.length, { page: best });
+      } else if (this.currentSection() !== this.activeSection) {
+        this.syncProgressDock();
       }
       this.pruneOffscreenViews();
     });
   }
-  goTo(i, smooth = true, yOffset = 0) {
+  goTo(i, smooth = true, { yOffset = 0, item = null, fromThumb = false } = {}) {
     this.finishZoom();
+    cancelAnimationFrame(this.sr);
     i = clamp(i, 0, this.state.pages.length - 1);
     const pv = this.views.get(this.state.pages[i].key);
-    this.scrollEl.scrollTo({ top: pv.outer.offsetTop - 16 + yOffset, left: Math.max(0, pv.outer.offsetLeft - 24), behavior: smooth ? 'smooth' : 'auto' });
-    this.cur = i; this.pageInput.value = i + 1;
-    this.syncThumb();
+    const sc = this.scrollEl;
+    const top = clamp(pv.outer.offsetTop - 16 + yOffset, 0, sc.scrollHeight - sc.clientHeight);
+    const distance = Math.abs(sc.scrollTop - top);
+    const animate = smooth && !this.reducedMotion.matches && distance <= sc.clientHeight * 2;
+    this.pageJump = { top, item, arrived: !animate || distance <= 1 };
+    sc.scrollTo({ top, left: Math.max(0, pv.outer.offsetLeft - 24), behavior: animate ? 'smooth' : 'instant' });
+    this.cur = i;
+    this.references?.updateReadingPage(i);
+    this.syncThumb(!fromThumb);
+    if (item) this.syncOutline(true);
+    this.ctx.saveProgress((i + 1) / this.state.pages.length, { page: i });
   }
   /** Keep the current page thumbnail in view while the document scrolls. */
-  syncThumb() {
-    this.syncMinimalPageCount();
+  syncThumb(reveal = true) {
+    this.syncProgressDock();
     const body = this.sbBody;
     const key = this.state.pages[this.cur]?.key;
     if (!body || !key || this.sbTab !== 'pages' || this.ui.sidebar.hidden) return;
-    let current = null;
-    for (const t of $$('.thumb', body)) {
-      const on = t.dataset.key === key;
-      t.classList.toggle('cur', on);
-      if (on) current = t;
-    }
+    const current = this.thumbGrid?.children[this.cur];
     if (!current) return;
-    const br = body.getBoundingClientRect(), tr = current.getBoundingClientRect(), pad = 12;
+    const previous = $('.thumb.cur', body);
+    if (previous !== current) {
+      previous?.classList.remove('cur');
+      previous?.removeAttribute('aria-current');
+      current.classList.add('cur');
+    }
+    current.setAttribute('aria-current', 'page');
+    if (reveal) this.revealSidebarRow(current);
+  }
+  revealSidebarRow(row) {
+    const body = this.sbBody;
+    if (!row || !body?.clientHeight) return;
+    const br = body.getBoundingClientRect(), tr = row.getBoundingClientRect(), pad = 10;
     if (tr.top < br.top + pad) body.scrollTop -= br.top + pad - tr.top;
     else if (tr.bottom > br.bottom - pad) body.scrollTop += tr.bottom - (br.bottom - pad);
   }
-  syncMinimalPageCount() {
-    if (this.minimalReader) this.minimalPageCount.textContent = `${(this.cur ?? 0) + 1}/${this.state.pages.length}`;
+  async indexOutline() {
+    const pdf = this.state.docs[0]?.pdf;
+    if (!pdf || !this.outline?.length || this.destroyed) return;
+    const rows = await outlineDestinations(pdf, this.displayOutline());
+    if (this.destroyed) return;
+    this.outlineRows = rows;
+    this.remapOutline();
+    this.syncProgressDock();
+    if (this.sbTab === 'outline') this.sidebarRefresh('outline');
   }
-  onSidebarShow() { this.syncThumb(); }
+  remapOutline() {
+    this.outlineIndex = outlinePositions(this.outlineRows, this.state.pages);
+    this.outlineByItem = new Map(this.outlineIndex.map(row => [row.item, row]));
+  }
+  currentSection() {
+    if (!this.outlineIndex.length) return null;
+    const requested = this.outlineByItem.get(this.pageJump?.item);
+    if (requested && requested.pageIdx === this.cur) return requested;
+    const sc = this.scrollEl;
+    const current = this.views.get(this.state.pages[this.cur]?.key);
+    const top = current ? ((this.pageJump?.top ?? sc.scrollTop) + sc.clientHeight * .35 - current.outer.offsetTop) / this.scale : 0;
+    return sectionAt(this.outlineIndex, this.cur, top);
+  }
+  syncOutline(force = false) {
+    if (this.sbTab !== 'outline' || !this.outlineButtons || this.ui.sidebar.hidden) return;
+    const button = this.outlineButtons.get(this.activeSection?.item);
+    if (!force && button === this.activeOutlineButton) return;
+    this.activeOutlineButton?.classList.remove('on');
+    this.activeOutlineButton?.removeAttribute('aria-current');
+    this.activeOutlineButton = button;
+    const path = new Set();
+    for (let node = button?.closest('.toc-node'); node; node = node.parentElement.closest('.toc-node')) {
+      if (node.classList.contains('has-children')) path.add(node);
+    }
+    for (const node of this.outlinePath || []) {
+      if (!path.has(node) && !this.manualBranches.has(this.branchItems.get(node))) setTocNodeExpanded(node, false);
+    }
+    for (const node of path) setTocNodeExpanded(node, true);
+    this.outlinePath = path;
+    if (!button) return;
+    button.classList.add('on');
+    button.setAttribute('aria-current', 'location');
+    this.revealSidebarRow(button);
+  }
+  syncZoomUi(scale = this.zoomMotion?.current ?? this.zoomMotion?.target ?? this.scale) {
+    this.displayScale = scale || 1;
+    this.zoomGroup?.refresh();
+    this.fitWBtn?.classList.toggle('on', this.zoomMode === 'width');
+    this.fitPBtn?.classList.toggle('on', this.zoomMode === 'page');
+    this.popSync?.();
+    this.renderPdfInfoPop();
+  }
+  syncProgressDock() {
+    if (!this.navCapsule) return;
+    const total = Math.max(1, this.state.pages.length);
+    const cur = clamp(this.cur ?? 0, 0, total - 1);
+    if (this.pageBtn) this.pageBtn.textContent = `${cur + 1} / ${total}`;
+    this.activeSection = this.currentSection();
+    this.syncOutline();
+    const sec = this.activeSection?.title || '';
+    this.ctx.setSubtitle?.(sec);
+    if (this.headL) this.headL.textContent = this.pdfTitle || this.ctx.name.replace(/\.pdf$/i, '');
+    if (this.headR) setSmoothText(this.headR, sec);
+    this.headerHoverCard?.refresh();
+  }
+  buildHeaderInfoNodes(pageIdx = this.cur ?? 0) {
+    const total = Math.max(1, this.state.pages.length);
+    const cur = clamp(pageIdx, 0, total - 1);
+    const exactPct = (((cur + 1) / total) * 100).toFixed(1).replace(/\.0$/, '');
+    const range = findOutlineSectionRange(this.outlineIndex, cur, total);
+    const sec = this.activeSection?.title || range?.title || '';
+    const zoomPct = Math.round((this.displayScale || this.scale || 1) * 100);
+    const modeLabel = this.spread ? 'Two-page spread' : 'Single page';
+    const heading = sec || this.pdfTitle || `Page ${cur + 1} of ${total}`;
+    return [
+      h('div', { class: 'dock-info-title' }, heading),
+      h('div', { class: 'dock-info-row' }, h('span', {}, `Page ${cur + 1} of ${total}`), h('b', {}, `${exactPct}% read`)),
+      range ? h('div', { class: 'dock-info-row' }, h('span', {}, `Section starts p. ${range.startPage}`), h('b', {}, `Ends p. ${range.endPage}`)) : null,
+      h('div', { class: 'dock-info-row' }, h('span', {}, modeLabel), h('b', {}, `Zoom ${zoomPct}%`)),
+    ];
+  }
+  renderPdfInfoPop() {
+    this.headerHoverCard?.refresh();
+  }
+  openPageJump() {
+    if (!this.pageJumpInput || !this.pageBtn) return;
+    this.pageBtn.hidden = true;
+    this.pageJumpInput.hidden = false;
+    this.pageJumpInput.value = String((this.cur ?? 0) + 1);
+    this.pageJumpInput.focus();
+    this.pageJumpInput.select();
+  }
+  commitPageJump(apply) {
+    if (!this.pageJumpInput || !this.pageBtn || this.pageJumpInput.hidden) return;
+    const raw = parseInt(this.pageJumpInput.value, 10);
+    this.pageJumpInput.hidden = true;
+    this.pageBtn.hidden = false;
+    if (apply && Number.isFinite(raw)) {
+      this.goTo(clamp(raw - 1, 0, Math.max(0, this.state.pages.length - 1)));
+    }
+  }
+  onSidebarShow() { this.syncThumb(); this.syncOutline(true); }
 
   /** Font used by a text-layer span.
    *  display: CSS font for on-screen editing with sane metrics (so the caret matches the text height)
@@ -1101,6 +1315,9 @@ class PdfApp {
     return { fg: hex(fg), bg: hex(bg) };
   }
 
+  isEditMode() {
+    return !this.minimalReader && this.tools?.tool === 'edittext';
+  }
   pageMenuItems(pv, pt, e) {
     const idx = this.state.pages.findIndex((p) => p.key === pv.key);
     const reading = [
@@ -1108,14 +1325,17 @@ class PdfApp {
       imageCopyMenu('Copy page as image', async () => ({ canvas: await this.pageImageCanvas(pv) })),
     ];
     if (this.minimalReader) return reading;
+    const editPages = this.isEditMode() ? [
+      { icon: 'page-plus', label: 'Insert blank page after', run: () => this.insertBlank(idx) },
+      { icon: 'trash', label: 'Delete page', run: () => this.deletePages([pv.key]) },
+    ] : [];
     return [
       { icon: 'note', label: 'Add note here', run: () => { const n = this.tools.add(pv.key, { type: 'note', x: pt[0], y: pt[1], text: '', color: '#ffd400' }); this.tools.openNote(pv, n); } },
       { icon: 'text', label: 'Add text here', run: () => { this.tools.setTool('text').then(() => this.tools.drawStart({ button: 0, preventDefault() {}, clientX: e.clientX, clientY: e.clientY }, pv, null)); } },
       ...reading,
       '-',
       { icon: 'rotate', label: 'Rotate page', run: () => this.rotatePages([pv.key]) },
-      { icon: 'page-plus', label: 'Insert blank page after', run: () => this.insertBlank(idx) },
-      { icon: 'trash', label: 'Delete page', run: () => this.deletePages([pv.key]) },
+      ...editPages,
     ];
   }
 
@@ -1390,7 +1610,10 @@ class PdfApp {
     const topGraphic = !span ? graphicAt(allGraphics, pt, this.hitContext, false) : null;
 
     let actions = [];
-    if (!editing) {
+    const selected = this.graphicSelectionAt(pv, pt);
+    if (!editing && selected.length > 1 && selected.every(g => isSvgVector(g) || g.kind === 'table' || this.isVectorLabel(pv, g, vectors, tables))) {
+      actions = [imageCopyMenu('Copy selected graphics as image', () => ({ svg: this.selectionSvg(pv, selected, vectors, tables) }))];
+    } else if (!editing) {
       if (clusterHit?.kind === 'table') {
         request = this.setGraphicClusterSelection(pv, [clusterHit.table], clusterHit.bounds, 'table', false);
         actions = [
@@ -1894,6 +2117,11 @@ class PdfApp {
     return measured ? label.advance * 8 / measured : 1;
   }
 
+  copyArea(start) {
+    this.clearGraphic();
+    copyReaderArea(this, start);
+  }
+
   selectionSvg(pv, items, vectors, tables) {
     const pickedTables = items.filter(g => g.kind === 'table');
     const graphics = [...new Map([...items.filter(isSvgVector), ...pickedTables.flatMap(t => t.members)].map(g => [g.id, g])).values()]
@@ -2108,24 +2336,186 @@ class PdfApp {
     } finally { loading(false); }
   }
   async print() {
-    loading(true, 'Preparing pages for printing…');
-    const root = $('#print-root'); root.innerHTML = '';
+    if (this.printing) return;
+    this.printing = true;
+    this.printJob?.abort();
+    this.printJob = new AbortController();
+    const { signal } = this.printJob;
+    let temporaryPdf;
+    loading(true, 'Preparing print preview…');
     try {
-      const bytes = this.dirty || this.state.docs.length > 1 || this.state.pages.some((p) => p.rot) ? await this.build() : this.state.docs[0].bytes.slice();
-      const pdf = await pdfjsLib.getDocument({ data: bytes, isEvalSupported: false }).promise;
-      for (let i = 1; i <= pdf.numPages; i++) {
-        $('#loading-text').textContent = `Preparing page ${i} of ${pdf.numPages}…`;
-        const page = await pdf.getPage(i); const vp = page.getViewport({ scale: 2 });
-        const c = h('canvas', { width: vp.width, height: vp.height });
-        await page.render({ canvasContext: c.getContext('2d'), viewport: vp, annotationMode: pdfjsLib.AnnotationMode.ENABLE_STORAGE }).promise;
-        const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.92));
-        root.append(h('img', { src: URL.createObjectURL(blob) }));
+      this.tools.finishTextEdit();
+      // Saving resets dirty, but the original PDF bytes still predate those edits.
+      const original = this.serial() === this.originalState;
+      const bytes = original ? this.state.docs[0].bytes : await this.build();
+      signal.throwIfAborted();
+      if (navigator.pdfViewerEnabled && !this.passwordProtected) {
+        try {
+          await printPdfFrame(bytes, signal);
+          return;
+        } catch (error) {
+          signal.throwIfAborted();
+          console.warn('Using PDF print fallback', error);
+        }
       }
-      await Promise.all($$('img', root).map((i) => i.decode().catch(() => {})));
-      loading(false);
-      print();
-    } catch (e) { toast('Print failed: ' + e.message, 'err'); }
-    finally { loading(false); setTimeout(() => { $$('img', root).forEach((i) => URL.revokeObjectURL(i.src)); root.innerHTML = ''; }, 2000); }
+      if (!original) temporaryPdf = await pdfjsLib.getDocument({ data: bytes, isEvalSupported: false }).promise;
+      await printPdfImages(temporaryPdf || this.state.docs[0].pdf, pdfjsLib.AnnotationMode.ENABLE_STORAGE, signal);
+    } catch (error) {
+      if (!signal.aborted) toast('Print failed: ' + error.message, 'err');
+    } finally {
+      this.printing = false;
+      if (!signal.aborted) loading(false);
+      await temporaryPdf?.destroy();
+    }
+  }
+
+  closeAppearancePop({ restoreFocus = false } = {}) {
+    this.appearancePopEl?.remove();
+    this.appearancePopEl = null;
+    this.popSync = null;
+    if (this.popClose) { removeEventListener('pointerdown', this.popClose); this.popClose = null; }
+    if (this.popKey) { removeEventListener('keydown', this.popKey, true); this.popKey = null; }
+    if (this.popResize) { removeEventListener('resize', this.popResize); this.popResize = null; }
+    this.appearanceBtn?.classList.remove('on');
+    this.appearanceBtn?.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) this.appearanceBtn?.focus?.({ preventScroll: true });
+  }
+  appearancePop() {
+    if (this.appearancePopEl?.isConnected) {
+      this.closeAppearancePop();
+      return;
+    }
+    hideMenu();
+    this.closeAppearancePop();
+    this.appearanceBtn?.classList.add('on');
+    this.appearanceBtn?.setAttribute('aria-expanded', 'true');
+
+    const pop = h('section', { class: 'tool-pop pdf-appearance-pop', role: 'dialog', 'aria-label': 'Appearance' });
+    this.appearancePopEl = pop;
+
+    const pageColorsRow = h('div', { class: 'menu-seg page-colors', role: 'radiogroup', 'aria-label': 'Page colors' });
+    const themeBtns = [];
+    for (const opt of PAGE_THEMES) {
+      const card = h('button', {
+        type: 'button',
+        role: 'radio',
+        'aria-checked': 'false',
+        title: opt.id === 'adaptive' ? 'Auto (matches theme)' : opt.label,
+        onclick: async () => {
+          const p = window.InkChrome?.setPageTheme?.(opt.id);
+          syncUi();
+          await p;
+          if (pop.isConnected) syncUi();
+        },
+      });
+      card.append(h('i', { class: 'sw', style: `background:${opt.swatch}` }), opt.label);
+      themeBtns.push([opt.id, card]);
+      pageColorsRow.append(card);
+    }
+    const syncCheck = h('input', { type: 'checkbox' });
+    syncCheck.onchange = async () => {
+      const p = window.InkChrome?.setSyncThemeWithPage?.(syncCheck.checked);
+      syncUi();
+      await p;
+      if (pop.isConnected) syncUi();
+    };
+    const syncWrap = h('label', { class: 'menu-seg-check' }, syncCheck, h('span', {}, 'Match reader theme'));
+    const artworkCheck = h('input', { type: 'checkbox' });
+    artworkCheck.checked = this.keepArtworkColors;
+    artworkCheck.onchange = async () => {
+      this.keepArtworkColors = artworkCheck.checked;
+      this.rerenderVisible();
+      await setSettings({ keepPdfArtworkColors: this.keepArtworkColors });
+    };
+    const artworkWrap = h('label', { class: 'menu-seg-check' }, artworkCheck, h('span', {}, 'Keep image and graphic colors'));
+    const pageColorsSection = h('div', { class: 'menu-seg-wrap bk-page-colors-wrap' },
+      h('div', { class: 'bk-page-colors-h' }, 'Page colors'),
+      pageColorsRow,
+      syncWrap, artworkWrap);
+
+    const zoomValBtn = h('button', { type: 'button', class: 'zoom-val', title: 'Zoom presets', onclick: (e) => this.zoomMenu(e) }, '100%');
+    const fitWBtn = ib('fit-w', 'Fit width', () => { this.setZoomMode('width'); syncUi(); });
+    const fitPBtn = ib('fit-p', 'Fit page', () => { this.setZoomMode('page'); syncUi(); });
+    const singleBtn = h('button', { type: 'button', onclick: () => { if (this.spread) this.setSpread(false); syncUi(); } }, 'Single');
+    const spreadBtn = h('button', { type: 'button', onclick: () => { if (!this.spread) this.setSpread(true); syncUi(); } }, 'Two-page');
+    const layoutSeg = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Layout' }, singleBtn, spreadBtn);
+    const minSwitch = h('button', {
+      type: 'button',
+      class: 'switch',
+      role: 'switch',
+      'aria-checked': String(!!this.minimalReader),
+      'aria-label': 'Minimal reader',
+      onclick: () => { this.toggleMinimalReader(); syncUi(); },
+    });
+    const minRow = h('div', { class: 'pf-row', onclick: (e) => { if (e.target !== minSwitch) { this.toggleMinimalReader(); syncUi(); } } },
+      h('span', { class: 'tool-name' }, 'Minimal reader'),
+      minSwitch);
+
+    const syncUi = () => {
+      const pageNow = window.InkChrome?.pageTheme?.() || 'adaptive';
+      for (const [id, card] of themeBtns) {
+        const on = id === pageNow;
+        card.classList.toggle('on', on);
+        card.setAttribute('aria-checked', String(on));
+      }
+      syncCheck.checked = !!window.InkChrome?.syncThemeWithPage?.();
+      const s = this.displayScale || this.scale || 1;
+      zoomValBtn.textContent = Math.round(s * 100) + '%';
+      fitWBtn.classList.toggle('on', this.zoomMode === 'width');
+      fitPBtn.classList.toggle('on', this.zoomMode === 'page');
+      singleBtn.classList.toggle('on', !this.spread);
+      spreadBtn.classList.toggle('on', !!this.spread);
+      minSwitch.classList.toggle('on', !!this.minimalReader);
+      minSwitch.setAttribute('aria-checked', String(!!this.minimalReader));
+    };
+    this.popSync = syncUi;
+    syncUi();
+
+    const scrollArea = h('div', { class: 'tool-pop-scroll' },
+      pageColorsSection,
+      h('hr'),
+      h('div', { class: 'tp-row' }, h('span', { class: 'tool-name' }, 'Zoom'),
+        h('div', { class: 'tp-zoom-ctrl' },
+          h('div', { class: 'group' },
+            ib('zoom-out', 'Zoom out (Ctrl+-)', () => { this.zoomBy(1 / 1.15); syncUi(); }),
+            zoomValBtn,
+            ib('zoom-in', 'Zoom in (Ctrl+=)', () => { this.zoomBy(1.15); syncUi(); })),
+          h('div', { class: 'group tp-fit-group' }, fitWBtn, fitPBtn))),
+      h('hr'),
+      h('div', { class: 'tp-row' }, h('span', { class: 'tool-name' }, 'Layout'), layoutSeg),
+      minRow);
+
+    pop.append(scrollArea);
+    pop.onpointerdown = (e) => e.stopPropagation();
+
+    document.body.append(pop);
+    placeAnchoredPop(pop, this.appearanceBtn);
+
+    const close = (e) => {
+      if (pop.contains(e.target) || this.appearanceBtn?.contains(e.target) || e.target?.closest?.('.pdf-zoom-menu, .menu')) return;
+      this.closeAppearancePop();
+    };
+    const onKey = (e) => {
+      if (e.key !== 'Escape' || !pop.isConnected) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.closeAppearancePop({ restoreFocus: true });
+    };
+    const onResize = () => placeAnchoredPop(pop, this.appearanceBtn);
+    this.popClose = close;
+    this.popKey = onKey;
+    this.popResize = onResize;
+    addEventListener('keydown', onKey, true);
+    addEventListener('resize', onResize);
+    setTimeout(() => { if (this.popClose === close && pop.isConnected) addEventListener('pointerdown', close); }, 0);
+  }
+  setSpread(on) {
+    this.spread = Boolean(on);
+    this.pagesEl.classList.toggle('spread', this.spread);
+    this.setZoomMode(this.zoomMode);
+    if (!this.zoomMotion) this.rerenderVisible();
+    this.renderPdfInfoPop();
+    this.popSync?.();
   }
 
   async moreMenu(e) {
@@ -2134,41 +2524,25 @@ class PdfApp {
     const fs = window.InkChrome.isFull?.() ?? !!document.fullscreenElement;
     const showFullInMenu = $('#btn-full')?.hidden !== false;
     showMenu(r.left, r.bottom + 6, [
-      { heading: 'Page colors' },
-      {
-        label: 'Page colors',
-        segments: PAGE_THEMES,
-        current: window.InkChrome.pageTheme(),
-        run: (id) => window.InkChrome.setPageTheme(id),
-        toggle: {
-          label: 'Match reader theme',
-          checked: !!window.InkChrome.syncThemeWithPage?.(),
-          onChange: (on) => window.InkChrome.setSyncThemeWithPage?.(on),
-        },
-      },
       { heading: 'View' },
-      { icon: 'book', label: 'Minimal reader', on: !!this.minimalReader, run: () => this.toggleMinimalReader() },
-      ...(this.minimalReader ? [
-        ...this.readerActions,
-        { icon: 'zoom-in', label: 'Zoom', items: [
-          { label: 'Zoom in', run: () => this.zoomBy(1.15) },
-          { label: 'Zoom out', run: () => this.zoomBy(1 / 1.15) },
-          ...this.zoomMenuItems().filter(item => item !== '-'),
-        ] },
-      ] : []),
+      ...(this.minimalReader ? [{ icon: 'area-copy', label: 'Copy rectangular area', run: () => this.copyArea() }, ...this.readerActions] : []),
       ...(showFullInMenu ? [{ icon: fs ? 'full-exit' : 'full', label: fs ? 'Exit full screen' : 'Full screen', run: () => window.InkChrome.toggleFull() }] : []),
-      { icon: 'pages', label: 'Two-page view', on: this.spread, run: () => this.spreadBtn.click() },
       hyperlinkMenuItem(),
+      ...(window.InkChrome.autoHideMenuItems?.('pdf') || []),
       ...(!this.minimalReader ? [
         { heading: 'Pages' },
         { icon: 'merge', label: 'Insert pages from PDF…', run: async () => { const files = await pickFile('application/pdf', true); if (files?.length) this.mergeFiles(files, this.cur + 1); } },
-        { icon: 'page-plus', label: 'Insert blank page', run: () => this.insertBlank(this.cur) },
+        ...(this.isEditMode() ? [{ icon: 'page-plus', label: 'Insert blank page', run: () => this.insertBlank(this.cur) }] : []),
         { icon: 'rotate', label: 'Rotate all pages', run: () => this.rotatePages(this.state.pages.map((p) => p.key)) },
         { icon: 'extract', label: 'Extract current page…', run: () => this.save({ onlyKeys: [this.state.pages[this.cur].key], suffix: '-page' + (this.cur + 1) }) },
       ] : []),
       { heading: 'Document' },
+      ...(this.minimalReader && this.dirty ? [
+        { icon: 'undo', label: 'Undo', run: () => this.undo() },
+        { icon: 'save', label: 'Save', run: () => this.save() },
+      ] : []),
       ...(!this.minimalReader ? [{ icon: 'form', label: 'Save with flattened forms', run: () => this.save({ flattenForms: true, suffix: '-flattened' }) }] : []),
-      { icon: 'globe', label: 'Document properties', run: () => this.properties() },
+      { icon: 'info', label: 'Document properties', run: () => this.properties() },
       '-',
       { icon: 'settings', label: 'Settings', run: () => openSettingsPanel() },
       ...(!this.minimalReader ? ['-',
@@ -2178,11 +2552,8 @@ class PdfApp {
   }
   setMinimalReader(on) {
     this.minimalReader = on;
-    this.pageControls.hidden = on;
-    this.zoomControls.hidden = on;
-    this.minimalControls.hidden = !on;
     for (const form of $$('.form-layer', this.scrollEl)) form.inert = on;
-    this.syncMinimalPageCount();
+    this.syncProgressDock();
     $('#topbar').classList.toggle('pdf-minimal', on);
     const title = $('#doc-title');
     if (on) {
@@ -2192,6 +2563,7 @@ class PdfApp {
     } else {
       $('.tb-left').append(title);
     }
+    this.popSync?.();
     if (!this.destroyed) this.sidebarRefresh();
   }
   toggleMinimalReader() {
@@ -2211,25 +2583,27 @@ class PdfApp {
     };
     this.toolbarTransition.finished.then(done, done);
   }
-  async properties() {
-    const { info } = await this.state.docs[0].pdf.getMetadata().catch(() => ({ info: {} }));
-    const rows = [['File', this.ctx.name], ['Title', info.Title], ['Author', info.Author], ['Subject', info.Subject], ['Creator', info.Creator], ['Producer', info.Producer], ['PDF version', info.PDFFormatVersion], ['Pages', this.state.pages.length], ['Size', (this.ctx.bytes.length / 1048576).toFixed(2) + ' MB']];
-    const head = h('div', { class: 'doc-props-head' },
-      h('img', { class: 'doc-props-icon', src: formatIconUrl('pdf'), alt: 'PDF' }),
-      h('div', {}, h('div', { class: 'doc-props-name' }, info.Title || this.ctx.name), h('div', { class: 'hint' }, 'PDF')));
-    const list = h('div', { html: rows.filter((r) => r[1]).map(([k, v]) => `<div style="display:flex;gap:12px;padding:5px 0;border-bottom:1px solid var(--line)"><span class="hint" style="width:100px">${k}</span><span>${esc(v)}</span></div>`).join('') });
-    modal({ title: 'Document properties', body: h('div', {}, head, list), actions: [{ label: 'Close', cls: 'primary' }] });
+  properties() {
+    return showDocumentProperties(this.ctx.meta, () => readPdfProperties(this.state.docs[0].pdf), () => this.cover);
   }
   zoomMenu(e) {
     const r = e.currentTarget.getBoundingClientRect();
-    showMenu(r.left, r.top - 290, this.zoomMenuItems());
+    const openDown = r.top < window.innerHeight * 0.5;
+    const menu = showMenu(r.left, openDown ? r.bottom + 6 : r.top - 290, this.zoomMenuItems());
+    menu?.classList.add('pdf-zoom-menu');
   }
   zoomMenuItems() {
+    const cur = this.displayScale || this.scale || 1;
     return [
-      { icon: 'fit-w', label: 'Fit width', run: () => this.setZoomMode('width') },
-      { icon: 'fit-p', label: 'Fit page', run: () => this.setZoomMode('page') },
-      { icon: 'zoom-in', label: 'Automatic', kbd: 'Ctrl+0', run: () => this.setZoomMode('auto') },
-      '-', ...[0.5, 0.75, 1, 1.25, 1.5, 2, 3].map((z) => ({ icon: 'search', label: z * 100 + '%', run: () => this.zoom(z) })),
+      { icon: 'fit-w', label: 'Fit width', on: this.zoomMode === 'width', run: () => this.setZoomMode('width') },
+      { icon: 'fit-p', label: 'Fit page', on: this.zoomMode === 'page', run: () => this.setZoomMode('page') },
+      { icon: 'zoom-in', label: 'Automatic', kbd: 'Ctrl+0', on: this.zoomMode === 'auto', run: () => this.setZoomMode('auto') },
+      '-', ...[0.5, 0.75, 1, 1.25, 1.5, 2, 3].map((z) => ({
+        icon: 'search',
+        label: z * 100 + '%',
+        on: this.zoomMode === 'custom' && Math.abs(cur - z) < 0.01,
+        run: () => this.zoom(z),
+      })),
     ];
   }
 
@@ -2269,7 +2643,7 @@ class PdfApp {
       items.push(...pageBeats(t.spoken || '', i));
     }
     if (!items.length) return toast('No readable text on this page (it may be a scanned image)', 'err');
-    TTS.play(items, { label: `Reading from page ${from + 1}`, startPaused: true, showOptions: true,
+    TTS.play(items, { startPaused: true,
       onItem: (it) => { if (it.page !== this.cur) this.goTo(it.page); } });
   }
 
@@ -2373,24 +2747,31 @@ class PdfApp {
       button.classList.toggle('on', active);
       button.setAttribute('aria-pressed', String(active));
     }
+    this.thumbGrid = null;
+    this.outlineButtons = null;
+    this.outlinePath = null;
+    this.activeOutlineButton = null;
+    this.branchItems = null;
     this.sbBody.innerHTML = ''; this.sbFoot.innerHTML = ''; this.sbFoot.hidden = true;
     this.thumbIO?.disconnect();
     ({ pages: () => this.sbPages(), outline: () => this.sbOutline(), annots: () => this.sbAnnots(), search: () => this.sbSearch() })[this.sbTab]();
   }
   sbPages() {
-    const grid = h('div', { class: 'thumbs' }); this.sbBody.append(grid);
+    const grid = this.thumbGrid = h('div', { class: 'thumbs' }); this.sbBody.append(grid);
     this.thumbIO = new IntersectionObserver((ents) => { for (const e of ents) if (e.isIntersecting) { this.thumbIO.unobserve(e.target); this.renderThumb(e.target); } }, { root: this.sbBody, rootMargin: '300px' });
     let dragFrom = null;
     this.state.pages.forEach((p, i) => {
       const swap = p.rot % 180 !== 0, tw = 176, th = (swap ? p.w / p.h : p.h / p.w) * tw;
       const t = h('div', { class: 'thumb' + (i === this.cur ? ' cur' : '') + (!this.minimalReader && this.selectedThumbs.has(p.key) ? ' sel' : ''), 'data-key': p.key, draggable: String(!this.minimalReader) },
         h('div', { class: 'tbox', style: `width:${tw}px;height:${th}px` }), `${i + 1}`,
-        this.minimalReader ? null : h('div', { class: 'tact' }, ib('rotate', 'Rotate', (e) => { e.stopPropagation(); this.rotatePages([p.key]); }), ib('trash', 'Delete', (e) => { e.stopPropagation(); this.deletePages([p.key]); })));
+        this.minimalReader ? null : h('div', { class: 'tact' },
+          ib('rotate', 'Rotate', (e) => { e.stopPropagation(); this.rotatePages([p.key]); }),
+          ib('trash', 'Delete page', (e) => { e.stopPropagation(); this.deletePages([p.key]); }, { disabled: this.state.pages.length <= 1 })));
       t.onclick = (e) => {
-        if (this.minimalReader) { this.goTo(i); return; }
+        if (this.minimalReader) { this.goTo(i, true, { fromThumb: true }); return; }
         if (e.ctrlKey || e.metaKey) { this.selectedThumbs.has(p.key) ? this.selectedThumbs.delete(p.key) : this.selectedThumbs.add(p.key); t.classList.toggle('sel'); this.thumbFoot(); return; }
         if (e.shiftKey && this.selectedThumbs.size) { const keys = this.state.pages.map((x) => x.key); const last = keys.indexOf([...this.selectedThumbs].pop()); const [a, b] = [Math.min(last, i), Math.max(last, i)]; keys.slice(a, b + 1).forEach((k) => this.selectedThumbs.add(k)); this.sidebarRefresh(); return; }
-        this.goTo(i);
+        this.goTo(i, true, { fromThumb: true });
       };
       t.ondragstart = (e) => { dragFrom = i; e.dataTransfer.effectAllowed = 'move'; };
       t.ondragover = (e) => { e.preventDefault(); $$('.drop-before', grid).forEach((x) => x.classList.remove('drop-before')); t.classList.add('drop-before'); };
@@ -2401,22 +2782,38 @@ class PdfApp {
     grid.ondragover = (e) => e.preventDefault();
     grid.ondrop = (e) => { if (dragFrom != null && e.target === grid) this.movePage(dragFrom, this.state.pages.length); };
     this.thumbFoot();
-    requestAnimationFrame(() => $('.thumb.cur', grid)?.scrollIntoView({ block: 'nearest' }));
+    this.syncThumb();
   }
   thumbFoot() {
-    if (this.minimalReader) return;
-    const f = this.sbFoot; f.innerHTML = ''; f.hidden = false;
-    const sel = [...this.selectedThumbs];
+    const f = this.sbFoot;
+    f.replaceChildren();
+    f.hidden = false;
+    const sel = this.minimalReader ? [] : [...this.selectedThumbs];
+    const action = (name, label, title, onclick, disabled = false) =>
+      h('button', { type: 'button', class: 'btn', title, 'aria-label': title, onclick, disabled, html: icon(name) + label });
+    const remove = action('trash', 'Delete', sel.length ? 'Delete selected pages' : 'Delete current page',
+      () => this.deletePages(sel.length ? sel : [this.state.pages[this.cur].key]),
+      Math.max(1, sel.length) >= this.state.pages.length);
     if (sel.length) {
-      f.append(h('span', { class: 'hint', style: 'width:100%' }, `${sel.length} selected`),
-        h('button', { class: 'btn', onclick: () => this.save({ onlyKeys: this.state.pages.filter((p) => sel.includes(p.key)).map((p) => p.key), suffix: '-extract' }), html: icon('extract') + 'Extract' }),
-        h('button', { class: 'btn', onclick: () => this.rotatePages(sel), html: icon('rotate') }),
-        h('button', { class: 'btn danger', onclick: () => this.deletePages(sel), html: icon('trash') }),
-        h('button', { class: 'btn ghost', onclick: () => { this.selectedThumbs.clear(); this.sidebarRefresh(); } }, 'Clear'));
+      f.append(
+        h('div', { class: 'page-actions' },
+          action('extract', 'Extract', 'Extract selected pages', () => this.save({ onlyKeys: this.state.pages.filter(p => sel.includes(p.key)).map(p => p.key), suffix: '-extract' })),
+          action('rotate', 'Rotate', 'Rotate selected pages', () => this.rotatePages(sel)),
+          remove),
+        h('div', { class: 'page-selection hint' }, `${sel.length} selected`,
+          h('button', { class: 'btn ghost', onclick: () => { this.selectedThumbs.clear(); this.thumbGrid.querySelectorAll('.sel').forEach(t => t.classList.remove('sel')); this.thumbFoot(); } }, 'Clear')));
     } else {
-      f.append(h('button', { class: 'btn', onclick: () => this.insertBlank(this.cur), html: icon('page-plus') + 'Blank' }),
-        h('button', { class: 'btn', onclick: async () => { const fs = await pickFile('application/pdf', true); if (fs?.length) this.mergeFiles(fs, this.cur + 1); }, html: icon('merge') + 'Insert PDF' }),
-        h('span', { class: 'hint', style: 'width:100%;font-size:11.5px' }, 'Drag to reorder · Ctrl/Shift-click to select'));
+      const actions = h('div', { class: 'page-actions' },
+        action('page-plus', 'Blank', 'Insert blank page after current page', () => this.insertBlank(this.cur)));
+      if (!this.minimalReader) {
+        actions.append(action('merge', 'Insert PDF', 'Insert pages from PDF', async () => {
+          const files = await pickFile('application/pdf', true);
+          if (files?.length) this.mergeFiles(files, this.cur + 1);
+        }));
+      }
+      actions.append(remove);
+      f.append(actions);
+      if (!this.minimalReader) f.append(h('span', { class: 'hint', style: 'width:100%;font-size:11.5px' }, 'Drag to reorder · Ctrl/Shift-click to select'));
     }
   }
   async renderThumb(t) {
@@ -2430,31 +2827,47 @@ class PdfApp {
     }
     box.innerHTML = ''; box.append(c);
   }
-  sbOutline() {
+  displayOutline() {
     const outline = this.outline;
-    if (!outline?.length) { this.sbBody.innerHTML = '<div class="sb-empty">This document has no outline.</div>'; return; }
-
     // A single wrapper bookmark can repeat the document title, including a PDF-authored abbreviation.
     const normalize = (title) => title.toLowerCase().replace(/\s+/g, ' ').trim();
     const title = normalize(this.ui.title.textContent || this.ctx.name);
     const root = outline[0];
-    const rootTitle = normalize(root.title);
+    const rootTitle = normalize(pdfTitleText(root.title));
     const prefix = rootTitle.replace(/\s*(?:\.{3,}|…+)$/u, '');
     const documentBookmark = outline.length === 1 && root.items?.length && !root.url &&
       (rootTitle === title || (prefix && prefix !== rootTitle && title.startsWith(prefix))) ? root : null;
 
+    return documentBookmark?.items || outline;
+  }
+  sbOutline() {
+    if (!this.outline?.length) return;
     const jumpItem = (it) => {
-      if (!it.url) { this.goToDest(0, it.dest); return; }
+      if (!it.url) { this.goToDest(0, it.dest, it); return; }
       if (linksOpenInSheet() && /^https?:\/\//i.test(it.url)) { openWebPage(it.url, it.url); return; }
       globalThis.open(it.url, '_blank', 'noopener');
     };
-    this.sbBody.append(renderTocTree(documentBookmark?.items || outline, {
+    this.outlineButtons = new Map();
+    this.branchItems = new WeakMap();
+    const nav = renderTocTree(this.displayOutline(), {
       ariaLabel: 'Document outline',
-      getChildren: (it) => it.items,
-      getTitle: (it) => it.title,
-      isBold: (it) => Boolean(it.bold),
+      getChildren: it => it.items,
+      getKey: it => it,
+      expandedKeys: this.manualBranches,
+      getTitle: it => this.outlineByItem.get(it)?.title || pdfTitleText(it.title) || it.url || (it.items?.length ? 'Section' : 'Bookmark'),
+      getExtra: it => {
+        const row = this.outlineByItem.get(it);
+        return row && pdfTitleText(it.title) ? h('span', { class: 'pg' }, String(row.pageIdx + 1)) : null;
+      },
+      onItem: (it, button, node) => {
+        this.outlineButtons.set(it, button);
+        this.branchItems.set(node, it);
+      },
+      isBold: it => Boolean(it.bold),
       onSelect: jumpItem,
-    }));
+    });
+    this.sbBody.append(nav);
+    this.syncOutline(true);
   }
   sbAnnots() {
     let count = 0;
@@ -2535,7 +2948,11 @@ class PdfApp {
     });
   }
   async destroy() {
+    this.printJob?.abort();
+    this.pageColorObserver?.disconnect();
     this.destroyed = true;
+    this.closeAppearancePop();
+    this.headerHoverCard?.destroy();
     this.readRequest = null;
     this.toolbarTransition?.skipTransition();
     if (this.minimalReader) this.setMinimalReader(false);

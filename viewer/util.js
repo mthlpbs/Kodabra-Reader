@@ -10,6 +10,166 @@ export const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 export const icon = (n) => `<svg><use href="#i-${n}"/></svg>`;
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+/**
+ * Smoothly crossfade/slide text changes on a single-line header or status element.
+ * Handles Empty -> Text, Text -> Empty, and Text A -> Text B while respecting reduced motion.
+ */
+export function setSmoothText(el, text) {
+  if (!el) return;
+  const next = String(text ?? '').trim();
+  const prev = el.dataset.smoothVal ?? el.textContent ?? '';
+  if (prev === next && el.hidden === !next) return;
+  el.dataset.smoothVal = next;
+
+  if (el._smoothAnim) {
+    el._smoothAnim.cancel();
+    el._smoothAnim = null;
+  }
+
+  const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (reduced || typeof el.animate !== 'function') {
+    el.textContent = next;
+    el.hidden = !next;
+    return;
+  }
+
+  const easeOut = 'cubic-bezier(0.22, 1, 0.36, 1)';
+  if (!next) {
+    if (el.hidden) {
+      el.textContent = '';
+      return;
+    }
+    const anim = el.animate(
+      [{ opacity: 1, transform: 'translateY(0)' }, { opacity: 0, transform: 'translateY(-3px)' }],
+      { duration: 160, easing: 'ease-out' }
+    );
+    el._smoothAnim = anim;
+    anim.onfinish = () => {
+      if (el._smoothAnim === anim) el._smoothAnim = null;
+      if (el.dataset.smoothVal === '') {
+        el.textContent = '';
+        el.hidden = true;
+      }
+    };
+    return;
+  }
+
+  if (el.hidden || !prev) {
+    el.textContent = next;
+    el.hidden = false;
+    const anim = el.animate(
+      [{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'translateY(0)' }],
+      { duration: 220, easing: easeOut }
+    );
+    el._smoothAnim = anim;
+    anim.onfinish = () => {
+      if (el._smoothAnim === anim) el._smoothAnim = null;
+    };
+    return;
+  }
+
+  const outAnim = el.animate(
+    [{ opacity: 1, transform: 'translateY(0)' }, { opacity: 0, transform: 'translateY(-3px)' }],
+    { duration: 95, easing: 'ease-out' }
+  );
+  el._smoothAnim = outAnim;
+  outAnim.onfinish = () => {
+    if (el.dataset.smoothVal !== next) return;
+    el.textContent = next;
+    el.hidden = false;
+    const inAnim = el.animate(
+      [{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'translateY(0)' }],
+      { duration: 190, easing: easeOut }
+    );
+    el._smoothAnim = inAnim;
+    inAnim.onfinish = () => {
+      if (el._smoothAnim === inAnim) el._smoothAnim = null;
+    };
+  };
+}
+
+/**
+ * Attach a floating `.tool-pop` glass info card that opens when hovering/focusing `anchorEl`,
+ * matching paint/shapes/Appearance popover styling with caret arrow and leave hysteresis.
+ */
+export function attachHeaderHoverCard(anchorEl, renderFn) {
+  if (!anchorEl) return { refresh() {}, hide() {}, destroy() {} };
+  let pop = null;
+  let leaveTimer = 0;
+
+  const cancelLeave = () => {
+    clearTimeout(leaveTimer);
+    leaveTimer = 0;
+  };
+  const hide = () => {
+    cancelLeave();
+    pop?.remove();
+    pop = null;
+  };
+  const populate = () => {
+    if (!pop || !anchorEl.isConnected) return false;
+    const content = renderFn?.();
+    const list = Array.isArray(content) ? content.filter(Boolean) : content ? [content] : [];
+    if (!list.length) return false;
+    pop.replaceChildren(...list);
+    placeAnchoredPop(pop, anchorEl);
+    return true;
+  };
+  const show = () => {
+    cancelLeave();
+    if (!anchorEl.isConnected || anchorEl.hidden) return;
+    if (!pop) {
+      pop = h('section', { class: 'tool-pop header-info-pop', role: 'tooltip' });
+      pop.addEventListener('pointerenter', cancelLeave);
+      pop.addEventListener('pointerleave', scheduleHide);
+      document.body.append(pop);
+    }
+    if (!populate()) {
+      hide();
+      return;
+    }
+  };
+  const scheduleHide = () => {
+    cancelLeave();
+    leaveTimer = setTimeout(hide, 140);
+  };
+  const onFocusIn = () => {
+    if (anchorEl.matches?.(':focus-visible')) show();
+  };
+  const onKeyDown = (e) => {
+    if (e.key === 'Escape' && pop) {
+      hide();
+    }
+  };
+  const onResize = () => {
+    if (pop?.isConnected) placeAnchoredPop(pop, anchorEl);
+  };
+
+  anchorEl.addEventListener('pointerenter', show);
+  anchorEl.addEventListener('pointerleave', scheduleHide);
+  anchorEl.addEventListener('focusin', onFocusIn);
+  anchorEl.addEventListener('focusout', scheduleHide);
+  addEventListener('keydown', onKeyDown, true);
+  addEventListener('resize', onResize);
+
+  return {
+    refresh() {
+      if (!pop?.isConnected) return;
+      if (!populate()) hide();
+    },
+    hide,
+    destroy() {
+      hide();
+      anchorEl.removeEventListener('pointerenter', show);
+      anchorEl.removeEventListener('pointerleave', scheduleHide);
+      anchorEl.removeEventListener('focusin', onFocusIn);
+      anchorEl.removeEventListener('focusout', scheduleHide);
+      removeEventListener('keydown', onKeyDown, true);
+      removeEventListener('resize', onResize);
+    },
+  };
+}
+
 /** Format badges shipped in icons/formats. */
 const FORMAT_ICONS = new Set(['pdf', 'epub', 'mobi', 'fb2', 'cbz', 'cbr', 'md', 'txt']);
 export function formatIconUrl(format) {
@@ -141,8 +301,34 @@ export function toast(msg, type = '', ms = 2600) {
   $('#toasts').append(t);
   setTimeout(() => t.remove(), ms);
 }
-export function loading(on, text = 'Opening…') {
-  $('#loading').hidden = !on; $('#loading-text').textContent = text;
+export function loading(on, text = 'Opening file…', { filename = '', download = false } = {}) {
+  const overlay = $('#loading');
+  const progress = $('#loading-progress');
+  const detail = $('#loading-detail');
+  const file = $('#loading-file');
+  delete document.documentElement.dataset.openingDocument;
+  overlay.hidden = !on;
+  $('#loading-text').textContent = text;
+  file.textContent = filename;
+  file.hidden = !filename;
+  $('#loading-transfer').hidden = !download;
+  progress.removeAttribute('value');
+  detail.hidden = true;
+  detail.textContent = '';
+}
+
+export function showDownloadProgress(received, total) {
+  const progress = $('#loading-progress');
+  const detail = $('#loading-detail');
+  if (total > 0) {
+    progress.max = total;
+    progress.value = received;
+    detail.textContent = Math.floor(received / total * 100) + '%';
+  } else {
+    progress.removeAttribute('value');
+    detail.textContent = received ? (received / 1048576).toFixed(1) + ' MB received' : '';
+  }
+  detail.hidden = !detail.textContent;
 }
 
 export function modal({ title, body, actions = [], onClose, width }) {
@@ -466,6 +652,8 @@ export const HistoryStore = {
             format: m.format || '',
             size: m.size || 0,
             source: m.source || '',
+            displayPath: m.displayPath || '',
+            lastModified: m.lastModified || 0,
             cover: m.cover || '',
             progress: m.progress || 0,
             openedAt: m.opened || Date.now(),
@@ -490,6 +678,8 @@ export const HistoryStore = {
       format: meta.format || old?.format || '',
       size: meta.size ?? old?.size ?? 0,
       source: meta.source || old?.source || '',
+      displayPath: meta.displayPath || old?.displayPath || '',
+      lastModified: meta.lastModified || old?.lastModified || 0,
       cover: meta.cover || old?.cover || '',
       progress: meta.progress ?? old?.progress ?? 0,
       openedAt: Date.now(),
@@ -640,6 +830,35 @@ function probeInstalledFonts(candidates) {
   }));
 }
 export function cachedSystemFonts() { return _sysFonts; }
+export function fontAccessButton(select, populate) {
+  return ib('plus', 'Include installed fonts', async () => {
+    try {
+      const faces = await window.queryLocalFonts();
+      const current = select.value;
+      const fonts = await getSystemFonts();
+      _sysFonts = [...new Set([...fonts, ...faces.map(face => face.family)])].sort((a,b) => a.localeCompare(b));
+      populate(_sysFonts);
+      select.value = current;
+      toast('Installed fonts available');
+    } catch {
+      toast('Allow local font access in your browser to list installed fonts', 'err');
+    }
+  }, { 'aria-label': 'Include installed fonts' });
+}
+
+export function zoomControls(getZoom, setZoom) {
+  const reset = h('button', { class: 'cap-page-btn', type: 'button', title: 'Reset zoom to 100%', onclick: () => setZoom(1) });
+  const group = h('div', { class: 'cap-zoom', role: 'group', 'aria-label': 'Zoom' },
+    ib('zoom-out', 'Zoom out', () => setZoom(getZoom() / 1.1)), reset,
+    ib('zoom-in', 'Zoom in', () => setZoom(getZoom() * 1.1)));
+  group.refresh = () => {
+    const value = Math.round((getZoom() || 1) * 100) + '%';
+    if (reset.textContent !== value) reset.textContent = value;
+  };
+  group.refresh();
+  return group;
+}
+
 export function getSystemFonts() {
   if (_sysFonts) return Promise.resolve(_sysFonts);
   if (_sysFontsPromise) return _sysFontsPromise;
@@ -654,12 +873,12 @@ export function getSystemFonts() {
       });
     }
     let names = raw.map((f) => String(f.fontId || f.displayName || '').trim()).filter((n) => n && !n.startsWith('@'));
-    if (!names.length && typeof window.queryLocalFonts === 'function') {
+    if (typeof window.queryLocalFonts === 'function') {
       try {
         const perm = await navigator.permissions?.query?.({ name: 'local-fonts' });
         if (perm?.state === 'granted') {
           const lf = await window.queryLocalFonts();
-          names = lf.map((f) => String(f.family || '').trim()).filter((n) => n && !n.startsWith('@'));
+          names = names.concat(lf.map(f => f.family.trim()).filter(n => n && !n.startsWith('@')));
         }
       } catch { /* ignore */ }
     }
@@ -746,29 +965,29 @@ export const TTS = {
   },
   voices() { return speechSynthesis.getVoices(); },
   speakText(text) { this.play([{ text }]); },
-  play(items, { onItem, onEnd, label, startPaused = false, showOptions = false } = {}) {
-    this.stop(true);
+  play(items, { onItem, onEnd, label, startPaused = false } = {}) {
+    this.stop();
     const list = [];
     for (const it of items) {
       if (!it.text || !String(it.text).trim()) continue;
       if (it.hold) list.push(it);
       else list.push(...expandBeat(it));
     }
+    if (!list.length) return;
     this.queue = list;
     this.idx = 0; this.onItem = onItem; this.onEnd = onEnd; this.playing = true;
-    this.label = label || (this.queue.length === 1 ? this.queue[0].text : 'Reading aloud');
+    this.label = label || 'Read aloud';
     this.paused = startPaused;
-    this.showBar(this.label, showOptions);
+    this.showBar();
     this.updateBar();
     if (!this.paused) this.next();
   },
   next() {
     if (!this.playing) return;
     const it = this.queue[this.idx];
-    $$('.tts-active').forEach((e) => e.classList.remove('tts-active'));
     if (!it) { this.stop(); this.onEnd?.(); return; }
     const turn = ++this.turn;
-    it.el?.classList.add('tts-active');
+    this.updateBar();
     this.onItem?.(it, this.idx);
     if (this.eleven()) { this.speakEleven(it, turn); return; }
     const u = new SpeechSynthesisUtterance(it.text.slice(0, 4000));
@@ -776,17 +995,20 @@ export const TTS = {
     u.pitch = this.pitch;
     const v = this.voices().find((x) => x.name === this.voice);
     if (v) u.voice = v;
+    u.onboundary = event => {
+      if (turn !== this.turn || this.paused || event.name === 'sentence') return;
+      this.followSpeech(event.charIndex);
+    };
     u.onend = () => {
       if (turn !== this.turn || !this.playing || this.paused) return;
       const wait = it.hold || 700;
-      this.idx++;
-      this.gap = setTimeout(() => { if (turn === this.turn && this.playing && !this.paused) this.next(); }, wait);
+      this.advanceAfter(turn, wait);
     };
     u.onerror = (e) => {
       if (turn !== this.turn || e.error === 'interrupted' || e.error === 'canceled') return;
-      this.idx++;
-      this.gap = setTimeout(() => { if (turn === this.turn && this.playing && !this.paused) this.next(); }, 200);
+      this.advanceAfter(turn, 200);
     };
+    if (speechSynthesis.paused) speechSynthesis.resume();
     speechSynthesis.speak(u);
   },
   async speakEleven(it, turn) {
@@ -935,11 +1157,29 @@ export const TTS = {
     src.onended = () => {
       if (turn !== this.turn || !this.playing || this.paused || this.src !== src) return;
       this.src = null;
-      this.idx++;
-      this.gap = setTimeout(() => { if (turn === this.turn && this.playing && !this.paused) this.next(); }, hold);
+      this.advanceAfter(turn, hold);
     };
     this.src = src;
+    if (this.paused) await ctx.suspend();
+    if (turn !== this.turn || this.src !== src) return;
+    const started = ctx.currentTime;
     src.start();
+    // MP3 playback has a clock but no word boundaries. Follow its elapsed fraction.
+    clearInterval(this.audioClock);
+    this.audioClock = setInterval(() => {
+      if (turn !== this.turn || this.src !== src) { clearInterval(this.audioClock); return; }
+      if (!this.paused) this.followSpeech(Math.floor((ctx.currentTime - started) / audio.duration * this.queue[this.idx].text.length));
+    }, 150);
+  },
+  advanceAfter(turn, delay) {
+    if (this.player) this.setReadingProgress(this.idx + 1);
+    this.inGap = true;
+    this.gap = setTimeout(() => {
+      if (turn !== this.turn || !this.playing || this.paused) return;
+      this.inGap = false;
+      this.idx++;
+      this.next();
+    }, delay);
   },
   pause() {
     this.paused = true;
@@ -950,6 +1190,10 @@ export const TTS = {
   },
   resume() {
     this.paused = false;
+    if (this.inGap) {
+      this.inGap = false;
+      this.idx++;
+    }
     if (this.eleven()) {
       if (this.actx?.state === 'suspended') this.actx.resume();
       if (!this.src) this.next();
@@ -961,18 +1205,22 @@ export const TTS = {
     this.updateBar();
   },
   skip(d) {
-    this.paused = !!(this.voiceOptions && this.paused);
+    this.inGap = false;
+    clearInterval(this.audioClock);
     this.turn++;
     clearTimeout(this.gap);
     this.ahead?.clear();
     try { this.src?.stop(); } catch { /* already ended */ }
     this.src = null;
     speechSynthesis.cancel();
-    this.idx = clamp(this.idx + d, 0, this.queue.length);
+    this.idx = clamp(this.idx + d, 0, this.queue.length - 1);
+    if (this.player) this.player.item = null;
+    this.updateBar();
     const turn = this.turn;
     if (!this.paused) setTimeout(() => { if (this.turn === turn && !this.paused) this.next(); }, 40);
   },
-  stop(silent) {
+  stop() {
+    this.inGap = false;
     this.voiceAnchorObserver?.disconnect();
     this.voiceAnchorObserver = null;
     this.voicePanelEvents?.abort();
@@ -986,44 +1234,105 @@ export const TTS = {
     try { this.src?.stop(); } catch { /* already ended */ }
     this.src = null;
     speechSynthesis.cancel();
-    $$('.tts-active').forEach((e) => e.classList.remove('tts-active'));
+    clearInterval(this.audioClock);
+    this.player = null;
     this.setStatus('');
-    if (!silent) { this.bar?.remove(); this.bar = null; }
+    this.bar?.remove(); this.bar = null;
   },
   setStatus(text) {
     const el = document.querySelector('.speak-status');
     if (el && !this.playing) el.textContent = text || '';
     if (!this.playing) return;
-    const lbl = this.bar?.querySelector('.lbl');
-    if (lbl) lbl.textContent = text || (this.label || '').slice(0, 80);
+    if (this.player) this.player.status.textContent = text;
   },
-  showBar(label, showOptions) {
+  setReadingProgress(position) {
+    const { seek } = this.player;
+    if (this.player.scrubbing) return;
+    seek.value = position;
+    seek.style.setProperty('--progress', (100 * position / this.queue.length) + '%');
+  },
+  followSpeech(offset) {
+    const player = this.player;
+    const node = player?.passage.firstChild;
+    if (!node?.length || player.scrubbing || !Number.isFinite(offset)) return;
+    const pos = clamp(offset, 0, node.length - 1);
+    this.setReadingProgress(this.idx + pos / node.length);
+    if (player.passage.scrollHeight <= player.passage.clientHeight) return;
+    const range = document.createRange();
+    range.setStart(node, pos);
+    range.setEnd(node, pos + 1);
+    const rect = range.getBoundingClientRect();
+    const bounds = player.passage.getBoundingClientRect();
+    if (rect.bottom > bounds.bottom || rect.top < bounds.top) {
+      player.passage.scrollTo({ top: player.passage.scrollTop + rect.top - bounds.top - 2,
+        behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+    }
+  },
+  showBar() {
     this.bar?.remove();
     // Drop the previous bar's listeners and observer before building a new one, so they never pile up.
     this.voiceAnchorObserver?.disconnect(); this.voiceAnchorObserver = null;
     this.voicePanelEvents?.abort(); this.voicePanelEvents = null;
     this.voiceOptions?.remove(); this.voiceOptions = null;
     const host = $('#view:not([hidden])') || document.body;
-    this.bar = h('div', { class: 'tts-bar' },
-      h('span', { class: 'lbl' }, label.slice(0, 80)),
-      ib('left', 'Previous', () => this.skip(-1)),
-      h('button', { class: 'ib on', title: 'Pause / resume', id: 'tts-pp', html: icon('pause'), onclick: () => (this.paused ? this.resume() : this.pause()) }),
-      ib('right', 'Next', () => this.skip(1)),
-      ib('x', 'Stop', () => this.stop()));
-    if (showOptions) {
+    const button = (glyph, title, run) => ib(glyph, title, run, { type: 'button', 'aria-label': title });
+    const previous = button('left', 'Previous passage', () => this.skip(-1));
+    const next = button('right', 'Next passage', () => this.skip(1));
+    const play = button('play', 'Play', () => this.paused ? this.resume() : this.pause());
+    play.id = 'tts-pp';
+    const passage = h('div', { class: 'tts-passage', dir: 'auto' });
+    const where = h('span', { class: 'tts-location' });
+    const count = h('span', { class: 'tts-count' });
+    const status = h('span', { class: 'tts-status', role: 'status' });
+    const line = h('div', { class: 'tts-line' }, passage);
+    const wave = h('span', { class: 'tts-wave', 'aria-hidden': 'true' }, [6, 12, 17, 10, 6].map((height, i) =>
+      h('i', { style: { height: height + 'px', animationDelay: -i * .17 + 's' } })));
+    const seek = h('input', { type: 'range', class: 'tts-seek', min: 0, max: this.queue.length,
+      step: 'any', value: 0, 'aria-label': 'Reading position', disabled: this.queue.length < 2 });
+    this.player = { previous, next, play, passage, where, count, status, seek };
+    const seekIndex = () => Math.min(this.queue.length - 1, Math.floor(seek.valueAsNumber));
+    // Preview the destination while dragging without requesting speech for every
+    // passage crossed (especially important for metered voices).
+    seek.oninput = () => {
+      const target = seekIndex();
+      this.player.scrubbing = true;
+      seek.style.setProperty('--progress', (100 * seek.valueAsNumber / this.queue.length) + '%');
+      this.displayPassage(target);
+    };
+    seek.onchange = () => {
+      this.player.scrubbing = false;
+      this.skip(seekIndex() - this.idx);
+    };
+    seek.onpointercancel = () => {
+      this.player.scrubbing = false;
+      this.player.item = null;
+      this.updateBar();
+    };
+    seek.onkeydown = e => {
+      e.stopPropagation();
+      const keys = { ArrowLeft: -1, ArrowDown: -1, ArrowUp: 1, ArrowRight: 1, Home: -this.idx, End: this.queue.length - 1 - this.idx };
+      if (Object.hasOwn(keys, e.key)) {
+        e.preventDefault();
+        this.skip(keys[e.key]);
+      }
+    };
+    const header = h('div', { class: 'tts-header' }, wave, where, status, count, button('x', 'Stop reading', () => this.stop()));
+    this.bar = h('section', { class: 'tts-bar', 'aria-label': 'Read aloud' },
+      header, line, h('div', { class: 'tts-transport' }, previous, play, next), seek);
+    {
       this.voicePanelEvents = new AbortController();
       const options = h('div', { class: 'tts-options', popover: 'auto', id: 'tts-options', 'aria-label': 'Read aloud options' });
       const body = h('div', { class: 'tts-options-body' });
       options.append(body);
       this.voiceOptions = options;
-      const trigger = ib('more-vertical', 'Read aloud options', null, {
+      const trigger = ib('settings', 'Read aloud options', null, {
         type: 'button', 'aria-label': 'Read aloud options', popovertarget: options.id,
         onclick: () => {
           this.mountPanel(body);
           if (!options.matches(':popover-open')) this.refreshPanel?.();
         },
       });
-      // Float above the ⋯ button with a pointer, the same way the highlight / pen tool options do.
+      // Anchor the voice panel above the player.
       const place = () => {
         if (!options.matches(':popover-open')) return;
         const r = trigger.getBoundingClientRect(), margin = 8, gap = 12;
@@ -1044,15 +1353,36 @@ export const TTS = {
       // Only re-place while the menu is open; observing all the time re-measured the page on every bar update.
       this.voiceAnchorObserver = new ResizeObserver(() => { if (options.matches(':popover-open')) place(); });
       this.voiceAnchorObserver.observe(this.bar);
-      this.bar.lastElementChild.before(trigger, options);
+      header.lastElementChild.before(trigger, options);
     }
     host.append(this.bar);
   },
   updateBar() {
-    const b = $('#tts-pp');
-    if (!b) return;
-    b.innerHTML = icon(this.paused ? 'play' : 'pause');
-    b.title = this.paused ? 'Play' : 'Pause';
+    const p = this.player, item = this.queue[this.idx];
+    if (!p || !item) return;
+    const title = this.paused ? 'Play' : 'Pause';
+    p.play.innerHTML = icon(this.paused ? 'play' : 'pause');
+    p.play.title = title;
+    p.play.setAttribute('aria-label', title);
+    this.bar.classList.toggle('is-playing', !this.paused);
+    if (!p.scrubbing && p.item !== item) {
+      this.displayPassage(this.idx);
+      this.setReadingProgress(this.idx);
+    }
+  },
+  displayPassage(index) {
+    const p = this.player, item = this.queue[index];
+    if (!item || p.item === item) return;
+    p.item = item;
+    p.passage.textContent = item.text;
+    p.passage.scrollTop = 0;
+    p.where.textContent = Number.isInteger(item.page) ? 'Page ' + (item.page + 1) : this.label;
+    p.where.title = p.where.textContent;
+    p.status.textContent = '';
+    p.count.textContent = (index + 1) + ' / ' + this.queue.length;
+    p.previous.disabled = index === 0;
+    p.next.disabled = index === this.queue.length - 1;
+    p.seek.setAttribute('aria-valuetext', 'Passage ' + (index + 1) + ' of ' + this.queue.length);
   },
   mountPanel(inner) {
     if (inner.dataset.ready) return;

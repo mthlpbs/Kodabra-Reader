@@ -773,10 +773,10 @@ OperationResult InstallCompanion(const BrowserInfo* chosen_browser,
   const FmtSpec kFormats[] = {
     { L"KodabraReader.pdf",  L"PDF Document",       L"pdf.ico",  true,  { L".pdf" } },
     { L"KodabraReader.epub", L"EPUB eBook",         L"epub.ico", true,  { L".epub" } },
-    { L"KodabraReader.mobi", L"Mobipocket eBook",   L"mobi.ico", false, { L".mobi", L".prc", L".azw" } },
-    { L"KodabraReader.fb2",  L"FictionBook eBook",  L"fb2.ico",  false, { L".fb2" } },
+    { L"KodabraReader.mobi", L"Mobipocket eBook",   L"mobi.ico", true,  { L".mobi", L".prc", L".azw" } },
+    { L"KodabraReader.fb2",  L"FictionBook eBook",  L"fb2.ico",  true,  { L".fb2", L".fbz" } },
     { L"KodabraReader.cbz",  L"Comic Book ZIP",     L"cbz.ico",  true,  { L".cbz" } },
-    { L"KodabraReader.cbr",  L"Comic Book Archive", L"cbr.ico",  false, { L".cbr", L".cb7" } },
+    { L"KodabraReader.cbr",  L"Comic Book Archive", L"cbr.ico",  true,  { L".cbr", L".cb7" } },
     { L"KodabraReader.md",   L"Markdown Document",  L"md.ico",   false, { L".md", L".markdown", L".mdown", L".mkd", L".mkdn" } },
     { L"KodabraReader.txt",  L"Text Document",      L"txt.ico",  false, { L".txt" } },
   };
@@ -794,6 +794,8 @@ OperationResult InstallCompanion(const BrowserInfo* chosen_browser,
     RegSetSz(HKEY_CURRENT_USER, pkey + L"\\shell\\open", L"Icon", app_icon);
     RegSetSz(HKEY_CURRENT_USER, pkey + L"\\shell\\open\\command", nullptr, open_cmd);
     if (f.thumb) {
+      // Cutoff 2 is 48 logical pixels, the Medium Icons size in Explorer.
+      RegSetDword(HKEY_CURRENT_USER, pkey, L"ThumbnailCutoff", 2);
       RegSetSz(HKEY_CURRENT_USER, pkey + L"\\ShellEx\\" + kThumbGuid, nullptr, kClsidThumb);
     }
 
@@ -886,7 +888,7 @@ OperationResult UninstallCompanion(const ProgressFn& on_progress) {
   }
 
   const wchar_t* kExts[] = {
-    L".pdf", L".epub", L".mobi", L".prc", L".azw", L".fb2",
+    L".pdf", L".epub", L".mobi", L".prc", L".azw", L".fb2", L".fbz",
     L".cbz", L".cbr", L".cb7", L".md", L".markdown", L".mdown", L".mkd", L".mkdn", L".txt"
   };
   for (const wchar_t* ext : kExts) {

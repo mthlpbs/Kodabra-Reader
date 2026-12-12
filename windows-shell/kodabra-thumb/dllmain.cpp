@@ -8,11 +8,9 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <mutex>
 #include <new>
 #include <string>
-#include <vector>
 
 namespace {
 
@@ -24,7 +22,6 @@ const GUID CLSID_KodabraThumb = {
     {0x9C, 0x61, 0x5D, 0x2E, 0x8F, 0x4A, 0x1B, 0x30},
 };
 
-constexpr size_t kMaxDocBytes = 256 * 1024 * 1024;
 std::atomic<ULONG> g_dll_refs{0};
 
 std::string WideToUtf8(const wchar_t* wstr) {
@@ -36,13 +33,37 @@ std::string WideToUtf8(const wchar_t* wstr) {
   return out;
 }
 
+bool QueryStreamSize(IStream* s, uint64_t& out_size) {
+  if (!s) return false;
+  LARGE_INTEGER zero{};
+  ULARGE_INTEGER end_pos{};
+  if (SUCCEEDED(s->Seek(zero, STREAM_SEEK_END, &end_pos)) && end_pos.QuadPart > 0) {
+    s->Seek(zero, STREAM_SEEK_SET, nullptr);
+    out_size = end_pos.QuadPart;
+    return true;
+  }
+  s->Seek(zero, STREAM_SEEK_SET, nullptr);
+  STATSTG st{};
+  if (SUCCEEDED(s->Stat(&st, STATFLAG_NONAME)) && st.cbSize.QuadPart > 0) {
+    out_size = st.cbSize.QuadPart;
+    return true;
+  }
+  return false;
+}
+
 class KodabraThumbProvider final : public IInitializeWithStream,
                                    public IInitializeWithFile,
                                    public IThumbnailProvider {
  public:
   KodabraThumbProvider() { g_dll_refs.fetch_add(1, std::memory_order_relaxed); }
 
-  ~KodabraThumbProvider() { g_dll_refs.fetch_sub(1, std::memory_order_relaxed); }
+  ~KodabraThumbProvider() {
+    if (stream_) {
+      stream_->Release();
+      stream_ = nullptr;
+    }
+    g_dll_refs.fetch_sub(1, std::memory_order_relaxed);
+  }
 
   // IUnknown
   IFACEMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
@@ -76,6 +97,7 @@ class KodabraThumbProvider final : public IInitializeWithStream,
     if (!pstream) return E_INVALIDARG;
 
     std::string ext_hint;
+    uint64_t size = 0;
     STATSTG st{};
     if (SUCCEEDED(pstream->Stat(&st, STATFLAG_DEFAULT))) {
       if (st.pwcsName) {
@@ -83,22 +105,20 @@ class KodabraThumbProvider final : public IInitializeWithStream,
         ext_hint = WideToUtf8(p.extension().c_str());
         CoTaskMemFree(st.pwcsName);
       }
-      if (st.cbSize.QuadPart > kMaxDocBytes) return E_FAIL;
+      size = st.cbSize.QuadPart;
     }
-
-    std::vector<uint8_t> data;
-    std::vector<uint8_t> chunk(65536);
-    for (;;) {
-      ULONG read = 0;
-      HRESULT hr = pstream->Read(chunk.data(), static_cast<ULONG>(chunk.size()), &read);
-      if (FAILED(hr)) return hr;
-      if (read == 0) break;
-      if (data.size() + read > kMaxDocBytes) return E_FAIL;
-      data.insert(data.end(), chunk.begin(), chunk.begin() + read);
+    if (size == 0 && !QueryStreamSize(pstream, size)) {
+      return E_FAIL;
     }
 
     std::lock_guard<std::mutex> lock(mu_);
-    bytes_ = std::move(data);
+    if (stream_) {
+      stream_->Release();
+      stream_ = nullptr;
+    }
+    pstream->AddRef();
+    stream_ = pstream;
+    stream_size_ = size;
     ext_hint_ = std::move(ext_hint);
     return S_OK;
   }
@@ -106,20 +126,26 @@ class KodabraThumbProvider final : public IInitializeWithStream,
   // IInitializeWithFile
   IFACEMETHODIMP Initialize(LPCWSTR pszFilePath, DWORD) override {
     if (!pszFilePath || !*pszFilePath) return E_INVALIDARG;
-    std::filesystem::path p(pszFilePath);
-    std::error_code ec;
-    auto sz = std::filesystem::file_size(p, ec);
-    if (ec || sz > kMaxDocBytes) return E_FAIL;
 
-    std::ifstream ifs(p, std::ios::binary);
-    if (!ifs) return E_FAIL;
-    std::vector<uint8_t> data(static_cast<size_t>(sz));
-    if (sz > 0 && !ifs.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(sz))) {
+    IStream* file_stream = nullptr;
+    HRESULT hr = SHCreateStreamOnFileEx(
+        pszFilePath, STGM_READ | STGM_SHARE_DENY_WRITE, 0, FALSE, nullptr, &file_stream);
+    if (FAILED(hr) || !file_stream) return FAILED(hr) ? hr : E_FAIL;
+
+    uint64_t size = 0;
+    if (!QueryStreamSize(file_stream, size) || size == 0) {
+      file_stream->Release();
       return E_FAIL;
     }
 
+    std::filesystem::path p(pszFilePath);
     std::lock_guard<std::mutex> lock(mu_);
-    bytes_ = std::move(data);
+    if (stream_) {
+      stream_->Release();
+      stream_ = nullptr;
+    }
+    stream_ = file_stream;
+    stream_size_ = size;
     ext_hint_ = WideToUtf8(p.extension().c_str());
     return S_OK;
   }
@@ -130,16 +156,10 @@ class KodabraThumbProvider final : public IInitializeWithStream,
     *phbmp = nullptr;
     *pdwAlpha = WTSAT_UNKNOWN;
 
-    std::vector<uint8_t> bytes;
-    std::string ext_hint;
-    {
-      std::lock_guard<std::mutex> lock(mu_);
-      if (bytes_.empty()) return E_FAIL;
-      bytes = bytes_;
-      ext_hint = ext_hint_;
-    }
+    std::lock_guard<std::mutex> lock(mu_);
+    if (!stream_ || stream_size_ == 0) return E_FAIL;
 
-    if (!kodabra_thumb::RenderThumbnailHBitmap(bytes.data(), bytes.size(), ext_hint, cx, phbmp)) {
+    if (!kodabra_thumb::RenderThumbnailFromStream(stream_, stream_size_, ext_hint_, cx, phbmp)) {
       return E_FAIL;
     }
     *pdwAlpha = WTSAT_ARGB;
@@ -149,7 +169,8 @@ class KodabraThumbProvider final : public IInitializeWithStream,
  private:
   std::atomic<ULONG> refs_{1};
   std::mutex mu_;
-  std::vector<uint8_t> bytes_;
+  IStream* stream_ = nullptr;
+  uint64_t stream_size_ = 0;
   std::string ext_hint_;
 };
 

@@ -388,8 +388,8 @@ function node(tag, attrs) {
 const pathData = commands => commands.map(([op, ...args]) => `${op}${args.map(n => +n.toFixed(4)).join(' ')}`).join(' ');
 
 /** Produce real SVG paths and text, with embedded bitmap data for raster content. */
-export function graphicsSvg(items, labels = [], rotation = 0) {
-  const { x, y, w, h } = graphicBounds([...items, ...labels]);
+export function graphicsSvg(items, labels = [], rotation = 0, bounds) {
+  const { x, y, w, h } = bounds || graphicBounds([...items, ...labels]);
   const swapped = rotation % 180 !== 0;
   const width = swapped ? h : w, height = swapped ? w : h;
   const svg = node('svg', { width, height, viewBox: `0 0 ${width} ${height}` });

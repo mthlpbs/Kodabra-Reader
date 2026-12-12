@@ -1,5 +1,6 @@
-import { $, $$, h, icon, esc, toast, modal, prompt as promptDialog, showMenu, hideMenu, Library, HistoryStore, formatIconUrl, openSettingsPanel } from './util.js';
+import { $, $$, h, icon, esc, toast, loading, modal, prompt as promptDialog, showMenu, hideMenu, Library, HistoryStore, formatIconUrl, openSettingsPanel } from './util.js';
 import { formatSourcePath } from './source-path.js';
+import { readFileProperties, showDocumentProperties } from './document-properties.js';
 import {
   filterAndSortDirEntries,
   groupHistoryEntries,
@@ -346,7 +347,7 @@ export function initHome(actions) {
 
   function currentFolderFileContext(entry) {
     const rootFolder = folders.find((f) => f.key === selectedRootKey);
-    const rootUrl = rootFolder?.rootUrl || tryInferAndSaveRootUrl([entry]);
+    const rootUrl = rootFolder?.rootUrl || (entry.kind === 'file' ? tryInferAndSaveRootUrl([entry]) : '');
     const subSegments = [...folderStack.slice(1).map((c) => c.name), entry.name];
     const relPath = [...folderStack.map((c) => c.name), entry.name].join('/');
     const fullFileUrl = entry?.fileUrl || (rootUrl ? buildFolderFileUrl(rootUrl, subSegments) : '');
@@ -357,25 +358,31 @@ export function initHome(actions) {
   async function openItemRecord(m) {
     if (!m) return;
     teardownThumbWork();
-    if (await actions.openInPlace(m)) return;
-    const blob = await Library.get(m.id);
-    if (blob) {
-      return actions.openBuffer(await blob.arrayBuffer(), m.name, {
-        libId: m.id,
-        source: m.source,
-        displayPath: m.displayPath || '',
-      });
+    loading(true, 'Opening in Kodabra Reader…', { filename: m.name });
+    try {
+      if (await actions.openInPlace(m)) return;
+      const blob = await Library.get(m.id);
+      if (blob) {
+        return await actions.openBuffer(blob, m.name, {
+          libId: m.id,
+          source: m.source,
+          displayPath: m.displayPath || '',
+        });
+      }
+      const handle = await Library.getHandle(m.id);
+      if (handle && await actions.openFromHandle(handle, m)) return;
+      if (m.source) return await actions.openUrl(m.source);
+      toast('This file is no longer stored — please open it again.', 'err');
+    } finally {
+      loading(false);
     }
-    const handle = await Library.getHandle(m.id);
-    if (handle && await actions.openFromHandle(handle, m)) return;
-    if (m.source) return actions.openUrl(m.source);
-    toast('This file is no longer stored — please open it again.', 'err');
   }
 
   async function openFolderFileEntry(entry) {
     teardownThumbWork();
     const dirHandle = folderStack.at(-1)?.handle || null;
     const { relPath, fullFileUrl } = currentFolderFileContext(entry);
+    loading(true, 'Opening in Kodabra Reader…', { filename: entry.name });
     try {
       if (fullFileUrl && (entry.format === 'pdf' || entry.format === 'txt')) {
         if (await actions.openInPlace({ source: fullFileUrl, format: entry.format })) return;
@@ -383,25 +390,26 @@ export function initHome(actions) {
       if (entry.fileUrl && !entry.handle) {
         const res = await fetch(entry.fileUrl, { cache: 'no-store' });
         if (!res.ok) throw new Error('HTTP ' + res.status);
-        await actions.openBuffer(await res.arrayBuffer(), entry.name, {
+        await actions.openBuffer(res, entry.name, {
           source: fullFileUrl,
           displayPath: relPath,
         });
         return;
       }
       const file = await entry.handle.getFile();
-      await actions.openBuffer(await file.arrayBuffer(), file.name, {
+      await actions.openBuffer(file, file.name, {
         handle: entry.handle,
         dirHandle,
         source: fullFileUrl,
         displayPath: relPath,
+        lastModified: file.lastModified,
       });
     } catch (e) {
       if (entry.handle && entry.fileUrl) {
         try {
           const res = await fetch(entry.fileUrl, { cache: 'no-store' });
           if (res.ok) {
-            await actions.openBuffer(await res.arrayBuffer(), entry.name, {
+            await actions.openBuffer(res, entry.name, {
               source: fullFileUrl,
               displayPath: relPath,
             });
@@ -410,6 +418,8 @@ export function initHome(actions) {
         } catch { /* fall through to toast */ }
       }
       toast('Could not open file: ' + (e?.message || e), 'err');
+    } finally {
+      loading(false);
     }
   }
 
@@ -426,30 +436,40 @@ export function initHome(actions) {
   }
 
   function showDetailsModal(m) {
-    const fmtUrl = formatIconUrl(m.format);
-    const fmtText = (m.format || '').toUpperCase() || 'Document';
-    const srcText = formatSourcePath(m.source || '') || m.source || '';
-    const pct = Math.round((m.progress || 0) * 100);
-    const body = h('div', {},
-      h('div', { class: 'doc-meta' },
-        m.cover
-          ? h('img', { class: 'doc-meta-cover', src: m.cover, alt: '' })
-          : fmtUrl
-            ? h('img', { class: 'doc-props-icon', src: fmtUrl, alt: fmtText })
-            : h('span', { class: 'fmt' }, fmtText),
-        h('div', { class: 'doc-meta-text' },
-          h('div', { class: 'doc-meta-title' }, m.title || m.name),
-          m.author ? h('div', { class: 'hint' }, m.author) : null,
-          h('div', { class: 'doc-meta-sub hint' }, [fmtText, formatSize(m.size), pct ? `${pct}% read` : ''].filter(Boolean).join(' · ')))),
-      srcText ? h('div', { class: 'hint', style: 'word-break:break-all;margin-top:8px' }, srcText) : null);
-    modal({
-      title: 'Document info',
-      body,
-      actions: [
-        ...(srcText ? [{ label: 'Copy path', run: () => { navigator.clipboard?.writeText(srcText).catch(() => {}); toast('Copied path', '', 1200); return true; } }] : []),
-        { label: 'Close', cls: 'primary' },
-      ],
+    m = { ...libraryItems.find(({ id }) => id === m.id), ...m };
+    return showFileProperties(m, async (signal) => {
+      const blob = await Library.get(m.id);
+      const handle = blob ? null : await Library.getHandle(m.id);
+      return blob || getPropertiesFile(handle, m.source, signal);
     });
+  }
+
+  async function getPropertiesFile(handle, source, signal) {
+    if (handle) {
+      try { return await handle.getFile(); }
+      catch (error) { if (!source) throw error; }
+    }
+    if (!source) throw new Error('File is unavailable');
+    const response = await fetch(source, { signal });
+    if (!response.ok) throw new Error('Could not read file');
+    return response.blob();
+  }
+
+  function showFolderFileProperties(entry, source, displayPath) {
+    const cover = getSyncThumb(entry, libraryItems);
+    const item = { ...entry, source, displayPath, cover, size: entry.size || undefined };
+    return showFileProperties(item, (signal) => getPropertiesFile(entry.handle, source, signal));
+  }
+
+  function showFileProperties(item, readFile) {
+    let filePromise;
+    const getFile = (signal) => filePromise ??= readFile(signal);
+    const inspectContents = item.format === 'pdf' || item.format === 'epub';
+    const loadDetails = inspectContents || (!item.size && item.handle);
+    return showDocumentProperties(item, loadDetails && (async (signal) => {
+      const file = await getFile(signal);
+      return { ...await readFileProperties(file, item.format, signal), size: file.size, lastModified: file.lastModified };
+    }), (signal) => getOrExtractThumb(item, { signal, readFile: () => getFile(signal) }));
   }
 
   function paintRailSelection() {
@@ -477,7 +497,7 @@ export function initHome(actions) {
     paintHeaderAndControls();
     paintContent();
 
-    if (preferHandle && cur.handle) {
+    if ((preferHandle || !cur.dirUrl) && cur.handle) {
       try {
         folderPerm = await queryFolderPermission(cur.handle);
         if (seq !== renderSeq) return;
@@ -602,7 +622,6 @@ export function initHome(actions) {
       const res = await addFolderHandle(handle);
       await refreshSidebarLists();
       if (res) {
-        await resolveFolderRootUrl(res);
         toast(res.added ? `Added "${res.name}"` : `"${res.name}" is already in Home`, '', 1500);
         selectFolder(res);
       }
@@ -1085,6 +1104,17 @@ export function initHome(actions) {
       void loadCurrentFolder();
     };
 
+    const pendingThumbs = new Map();
+    const signal = thumbAbort?.signal;
+    const folderIcon = (entry, className) => {
+      const stage = h('div', { class: className, html: folderIconHtml(), 'aria-hidden': 'true' });
+      pendingThumbs.set(stage, async () => {
+        const peek = await peekSubfolderPreview({ handle: entry.handle, fileUrl: entry.fileUrl }, { libraryItems, signal });
+        if (peek && !signal?.aborted && stage.isConnected) applyFolderPeek(stage, peek);
+      });
+      return stage;
+    };
+
     if (viewMode === 'list') {
       const list = h('div', { class: 'home-list' });
       visibleEntries.forEach((entry, idx) => {
@@ -1094,7 +1124,7 @@ export function initHome(actions) {
             'data-dir-idx': String(idx),
             onclick: () => pushDir(entry),
           },
-            h('div', { class: 'home-row-thumb is-icon', html: icon('folder') }),
+            folderIcon(entry, 'home-row-thumb is-icon is-folder'),
             h('div', { class: 'home-row-main' },
               h('div', { class: 'home-row-title' }, entry.name),
               h('div', { class: 'home-row-sub' }, 'Folder')),
@@ -1119,12 +1149,11 @@ export function initHome(actions) {
         }
       });
       homeContent.append(list);
+      observeFolderThumbs(pendingThumbs);
       return;
     }
 
     const sections = h('div', { class: 'folder-sections' });
-    const pendingThumbs = new Map();
-    const signal = thumbAbort?.signal;
     const dirItems = [];
     const fileItems = [];
     visibleEntries.forEach((entry, idx) => {
@@ -1145,14 +1174,9 @@ export function initHome(actions) {
           title: entry.name,
           onclick: () => pushDir(entry),
         },
-          h('div', { class: 'dir-stage', html: folderIconHtml() }),
+          folderIcon(entry, 'dir-stage'),
           h('div', { class: 't' }, entry.name));
         dirGrid.append(tile);
-        pendingThumbs.set(tile, async () => {
-          const peek = await peekSubfolderPreview({ handle: entry.handle, fileUrl: entry.fileUrl }, { libraryItems, signal });
-          if (signal?.aborted || !tile.isConnected) return;
-          if (peek) applyFolderPeek(tile, peek);
-        });
       }
       dirSec.append(dirGrid);
       sections.append(dirSec);
@@ -1210,7 +1234,10 @@ export function initHome(actions) {
     }
 
     homeContent.append(sections);
+    observeFolderThumbs(pendingThumbs);
+  }
 
+  function observeFolderThumbs(pendingThumbs) {
     if (pendingThumbs.size && typeof IntersectionObserver === 'function') {
       thumbObserver = new IntersectionObserver((entries, obs) => {
         for (const io of entries) {
@@ -1304,7 +1331,7 @@ export function initHome(actions) {
       { icon: 'book', label: 'Open', run: () => void openItemRecord(m) },
       { icon: 'external', label: 'Open in new tab', run: () => void openInNewTab(m) },
       ...(pathText ? [{ icon: 'copy', label: 'Copy file path', run: () => { navigator.clipboard?.writeText(pathText).catch(() => {}); toast('Copied path', '', 1200); } }] : []),
-      { icon: 'info', label: 'Details…', run: () => showDetailsModal(m) },
+      { icon: 'info', label: 'Properties…', run: () => showDetailsModal(m) },
       '-',
       { icon: 'trash', label: 'Remove from library', danger: true, run: async () => { await Library.remove(m.id); await render(); } },
     ]);
@@ -1316,7 +1343,7 @@ export function initHome(actions) {
       { icon: 'book', label: 'Open', run: () => void openItemRecord(item) },
       { icon: 'external', label: 'Open in new tab', run: () => void openInNewTab(item) },
       ...(pathText ? [{ icon: 'copy', label: 'Copy file path', run: () => { navigator.clipboard?.writeText(pathText).catch(() => {}); toast('Copied path', '', 1200); } }] : []),
-      { icon: 'info', label: 'Details…', run: () => showDetailsModal(item) },
+      { icon: 'info', label: 'Properties…', run: () => showDetailsModal(item) },
       '-',
       { icon: 'trash', label: 'Remove from history', danger: true, run: async () => { await HistoryStore.remove(item.id); await render(); } },
     ]);
@@ -1348,12 +1375,14 @@ export function initHome(actions) {
       ...(activeView === 'folder' && selectedRootKey === f.key
         ? [{ icon: 'refresh', label: 'Refresh', run: () => void loadCurrentFolder() }]
         : []),
+      { icon: 'info', label: 'Properties…', run: () => showDocumentProperties({ ...f, kind: 'directory', source: f.rootUrl }) },
       '-',
       { icon: 'trash', label: 'Remove folder', danger: true, run: async () => { await removeFolder(f.key); toast(`Removed "${f.name}"`, '', 1400); await render(); } },
     ]);
   }
 
   function showDirEntryMenu(x, y, entry) {
+    const { relPath, fullFileUrl } = currentFolderFileContext(entry);
     showMenu(x, y, [
       {
         icon: 'folder',
@@ -1366,6 +1395,7 @@ export function initHome(actions) {
         },
       },
       { icon: 'copy', label: 'Copy folder name', run: () => { navigator.clipboard?.writeText(entry.name).catch(() => {}); toast('Copied name', '', 1200); } },
+      { icon: 'info', label: 'Properties…', run: () => showDocumentProperties({ ...entry, source: fullFileUrl, displayPath: relPath }) },
     ]);
   }
 
@@ -1376,6 +1406,7 @@ export function initHome(actions) {
       { icon: 'book', label: 'Open', run: () => void openFolderFileEntry(entry) },
       { icon: 'copy', label: 'Copy file name', run: () => { navigator.clipboard?.writeText(entry.name).catch(() => {}); toast('Copied name', '', 1200); } },
       { icon: 'copy', label: fullFileUrl ? 'Copy file path' : 'Copy folder path', run: () => { navigator.clipboard?.writeText(copyPath).catch(() => {}); toast('Copied path', '', 1200); } },
+      { icon: 'info', label: 'Properties…', run: () => showFolderFileProperties(entry, fullFileUrl, relPath) },
     ]);
   }
 
@@ -1408,7 +1439,7 @@ export function initHome(actions) {
 
   addEventListener('contextmenu', (e) => {
     if (!document.body.classList.contains('at-home')) return;
-    if (e.target.closest?.('.modal-bg, #reader-settings, #ctx-menu, #ctx-submenu')) return;
+    if (e.target.closest?.('.modal-bg, dialog, #ctx-menu, #ctx-submenu')) return;
     if (!e.target.closest?.('#home, #topbar')) return;
 
     e.preventDefault();

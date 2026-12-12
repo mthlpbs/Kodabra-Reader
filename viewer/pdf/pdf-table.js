@@ -114,7 +114,7 @@ export function tableBorderAt(tables, [x, y], pad) {
   })).sort((a, b) => a.w * a.h - b.w * b.h)[0];
 }
 
-export function tableMarkdown(table, labels) {
+export function tableRows(table, labels) {
   const cells = table.rows.slice(1).map(() => table.columns.slice(1).map(() => []));
   for (const label of labels) {
     const x = label.x + Math.min(2, label.w / 2), y = label.y + label.h / 2;
@@ -125,12 +125,23 @@ export function tableMarkdown(table, labels) {
   const lines = cells.map(row => row.map(cell => {
     let text = '', previous;
     for (const label of cell.sort((a, b) => Math.abs(a.y - b.y) < Math.min(a.h, b.h) / 2 ? a.x - b.x : a.y - b.y)) {
-      if (previous) text += Math.abs(previous.y - label.y) >= Math.min(previous.h, label.h) / 2 ? '<br>' : ' ';
-      text += String(label.text).trim().replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r?\n/g, '<br>');
+      if (previous) text += Math.abs(previous.y - label.y) >= Math.min(previous.h, label.h) / 2 ? '\n' : ' ';
+      text += String(label.text).trim();
       previous = label;
     }
     return text;
   }));
-  lines.splice(1, 0, table.columns.slice(1).map(() => '---'));
+  return lines;
+}
+
+export function markdownRows(rows) {
+  const count = Math.max(...rows.map(row => row.length));
+  const lines = rows.map(row => Array.from({ length: count }, (_, i) =>
+    (row[i] || '').replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r?\n/g, '<br>')));
+  lines.splice(1, 0, Array(count).fill('---'));
   return lines.map(row => `| ${row.join(' | ')} |`).join('\n');
+}
+
+export function tableMarkdown(table, labels) {
+  return markdownRows(tableRows(table, labels));
 }

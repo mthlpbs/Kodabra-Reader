@@ -93,8 +93,8 @@ Write-Host "Using MSVC environment: $vcvars"
 
 # 3. Build hybrid .ico files:
 #    - kodabra.ico from icons/icon128.png (all sizes)
-#    - Format .ico files: small sizes (16, 20, 24, 32) from icons/formats/<fmt>.png (extension badge only for Details view),
-#                         large sizes (48, 64, 96, 128, 256) from icons/file-types/png/<fmt>-512x640.png (full document SVG icon)
+#    - Format .ico files: small/medium sizes (16..64) from icons/formats/<fmt>.png (Explorer Home/Recent & Details/List views),
+#                         large sizes (96, 128, 256) from icons/file-types/png/<fmt>-512x640.png (full document SVG icon fallback)
 Add-Type -AssemblyName System.Drawing
 
 function Write-IcoFromSpecs {
@@ -172,10 +172,10 @@ foreach ($fmt in @("pdf", "epub", "mobi", "fb2", "cbz", "cbr", "md", "txt")) {
   if (-not (Test-Path $smallPng)) { throw "Missing small format badge PNG: $smallPng" }
   if (-not (Test-Path $largePng)) { throw "Missing large document icon PNG: $largePng" }
   $specs = @()
-  foreach ($sz in @(16, 20, 24, 32)) {
+  foreach ($sz in @(16, 20, 24, 32, 40, 48, 64)) {
     $specs += @{ size = $sz; path = $smallPng }
   }
-  foreach ($sz in @(48, 64, 96, 128, 256)) {
+  foreach ($sz in @(96, 128, 256)) {
     $specs += @{ size = $sz; path = $largePng }
   }
   Write-IcoFromSpecs -IcoPath (Join-Path $iconsOut "$fmt.ico") -FrameSpecs $specs

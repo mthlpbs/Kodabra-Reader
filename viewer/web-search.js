@@ -344,10 +344,10 @@ function loadImage(src) {
   });
 }
 
-async function capture(rect) {
+async function captureCanvas(rect, hideSearch) {
   const root = document.getElementById('websearch');
   const open = root && !root.hidden;
-  if (open) root.hidden = true;
+  if (open && hideSearch) root.hidden = true;
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   const data = await chrome.tabs.captureVisibleTab({ format: 'png' });
   const img = await loadImage(data);
@@ -359,8 +359,7 @@ async function capture(rect) {
   canvas.width = dw;
   canvas.height = dh;
   canvas.getContext('2d').drawImage(img, rect.x * sx, rect.y * sy, dw, dh, 0, 0, dw, dh);
-  const blob = await new Promise((res) => canvas.toBlob(res, 'image/jpeg', 0.92));
-  return { blob, w: dw, h: dh };
+  return canvas;
 }
 
 function blobToData(blob) {
@@ -455,36 +454,74 @@ function openLens(shot) {
 }
 
 export function startLens() {
+  pickArea('Drag to select text', async rect => {
+    await allowFrame();
+    const canvas = await captureCanvas(rect, true);
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.92));
+    if (!blob) throw new Error('Google Lens could not open that selection.');
+    await openLens({ blob, w: canvas.width, h: canvas.height });
+  });
+}
+
+export function selectImageArea(onCapture, start) {
+  const open = () => pickArea('Drag to copy an area · Esc to cancel', async (rect, x, y) => {
+    await onCapture(rect, x, y, (bounds = rect) => captureCanvas(bounds, false));
+  }, true, start);
+  if (!start) return open();
+  // Leave clicks on the document so native double-click and word selection work.
+  // Only capture the pointer once this is a real drag.
+  const pending = new AbortController();
+  const options = { capture: true, signal: pending.signal };
+  const cancel = () => pending.abort();
+  window.addEventListener('pointermove', e => {
+    if (e.pointerId !== start.pointerId || Math.hypot(e.clientX - start.clientX, e.clientY - start.clientY) < 4) return;
+    cancel();
+    if (e.buttons & 1) open();
+  }, options);
+  window.addEventListener('pointerup', cancel, options);
+  window.addEventListener('pointercancel', cancel, options);
+  window.addEventListener('blur', cancel, options);
+  window.addEventListener('keydown', e => { if (e.key === 'Escape') cancel(); }, options);
+}
+
+function pickArea(hint, finish, copyArea = false, start) {
   document.getElementById('lens-pick')?.remove();
   const menu = document.getElementById('ctx-menu');
   if (menu) menu.hidden = true;
   const pick = document.createElement('div');
   pick.id = 'lens-pick';
-  pick.innerHTML = `<div class="lens-hint">Drag to select text</div><button type="button" class="ib" title="Close" aria-label="Close">${icon('x')}</button>`;
+  pick.classList.toggle('copy-area', copyArea);
+  pick.innerHTML = `<div class="lens-hint">${hint}</div><button type="button" class="ib" title="Close" aria-label="Close">${icon('x')}</button>`;
   document.body.append(pick);
   const cancel = () => pick.remove();
-  pick.querySelector('button').onclick = (e) => { e.stopPropagation(); cancel(); };
+  if (start) pick.querySelectorAll('button, .lens-hint').forEach(el => el.remove());
+  else pick.querySelector('button').onclick = (e) => { e.stopPropagation(); cancel(); };
   let sx = 0;
   let sy = 0;
   let boxEl = null;
   let drag = false;
-  pick.addEventListener('pointerdown', (e) => {
-    if (e.target.closest('button')) return;
+  function begin(e) {
+    if (e.button !== 0 || drag || e.target.closest('button')) return;
     drag = true;
     sx = e.clientX;
     sy = e.clientY;
     boxEl = document.createElement('div');
     boxEl.className = 'lens-box';
+    boxEl.hidden = true;
     pick.append(boxEl);
     pick.setPointerCapture(e.pointerId);
-  });
+  }
+  pick.addEventListener('pointerdown', begin);
+  if (start) begin(start);
   pick.addEventListener('pointermove', (e) => {
     if (!drag || !boxEl) return;
+    boxEl.hidden = false;
     boxEl.style.left = Math.min(sx, e.clientX) + 'px';
     boxEl.style.top = Math.min(sy, e.clientY) + 'px';
     boxEl.style.width = Math.abs(e.clientX - sx) + 'px';
     boxEl.style.height = Math.abs(e.clientY - sy) + 'px';
   });
+  pick.addEventListener('pointercancel', cancel);
   pick.addEventListener('pointerup', async (e) => {
     if (!drag) return;
     drag = false;
@@ -497,12 +534,9 @@ export function startLens() {
     cancel();
     if (rect.w < 12 || rect.h < 12) return;
     try {
-      await allowFrame();
-      const shot = await capture(rect);
-      if (!shot.blob) throw new Error('Google Lens could not open that selection.');
-      await openLens(shot);
+      await finish(rect, e.clientX, e.clientY);
     } catch (err) {
-      note(err?.message || 'Google Lens could not open that selection.');
+      note(err?.message || 'Could not capture that area.');
     }
   });
 }

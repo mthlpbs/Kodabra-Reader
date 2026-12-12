@@ -1,4 +1,4 @@
-import { getSettings, setSettings } from '../shared/settings.js';
+import { effectiveReaderTheme, getSettings, setSettings } from '../shared/settings.js';
 import { enginesFrom, activeEngine, cleanEngine, DEFAULT_ENGINES } from '../shared/search.js';
 import { getElevenKey, setElevenKey, listVoices, listSpeechModels, getSubscription, voicesForPlan, voiceLabel } from '../shared/eleven.js';
 import { listFolders, addFolderHandle, addFolderByPath, removeFolder, setFolderRootUrl, onFoldersChanged } from '../shared/folders.js';
@@ -22,13 +22,16 @@ export async function initSettings(root, themeRoot) {
     }
   }
 
+  initCompanionUI($);
   const s = await getSettings();
   if ((s.ttsVoice || '').startsWith('kokoro:')) { s.ttsVoice = ''; await save({ ttsVoice: '' }); }
-  try { await caches.delete('kokoro-voices'); } catch { /* already gone */ }
-  try {
-    const cache = await caches.open('transformers-cache');
-    for (const req of await cache.keys()) if (/kokoro/i.test(req.url)) await cache.delete(req);
-  } catch { /* already gone */ }
+  void (async () => {
+    try { await caches.delete('kokoro-voices'); } catch { /* already gone */ }
+    try {
+      const cache = await caches.open('transformers-cache');
+      for (const req of await cache.keys()) if (/kokoro/i.test(req.url)) await cache.delete(req);
+    } catch { /* already gone */ }
+  })();
   const tabBar = root.querySelector('.tabs');
   const tabs = [...root.querySelectorAll('[role="tab"]')];
   const panes = [...root.querySelectorAll('[role="tabpanel"]')];
@@ -63,9 +66,12 @@ export async function initSettings(root, themeRoot) {
     };
   });
   for (const b of root.querySelectorAll('#themes button')) {
-    b.onclick = async () => { paintTheme(b.dataset.id); await save({ theme: b.dataset.id }); };
+    b.onclick = async () => { s.theme = b.dataset.id; paintTheme(s.theme); await save({ theme: s.theme }); };
   }
-  paintTheme(s.theme);
+  const system = matchMedia('(prefers-color-scheme: dark)');
+  const refreshTheme = () => paintTheme(effectiveReaderTheme(s, system.matches));
+  refreshTheme();
+  system.addEventListener('change', refreshTheme);
 
   $('targetLang').innerHTML = window.InkLookup.LANGS.map(([c, n]) => `<option value="${c}">${n}</option>`).join('');
   const systemVoices = await chrome.tts.getVoices();
@@ -245,21 +251,14 @@ export async function initSettings(root, themeRoot) {
       const val = el.type === 'checkbox' ? el.checked : el.type === 'range' ? +el.value : el.value;
       s[k] = val;
       if (k === 'ttsVoice') syncElevenVoiceSelect();
-      if (k === 'syncThemeWithPage' && val) {
-        const latest = await getSettings();
-        const p = latest.pageTheme;
-        if (p && p !== 'adaptive') {
-          paintTheme(p);
-          await save({ syncThemeWithPage: true, theme: p });
-          return;
-        }
-      }
-      await save({ [k]: val });
+      if (k === 'syncThemeWithPage' && val) await save({ syncThemeWithPage: true, theme: s.theme });
+      else await save({ [k]: val });
     });
   }
 
   const onStorageChanged = (ch, area) => {
     if (!themeRoot?.isConnected) {
+      system.removeEventListener('change', refreshTheme);
       chrome.storage?.onChanged?.removeListener?.(onStorageChanged);
       return;
     }
@@ -273,7 +272,7 @@ export async function initSettings(root, themeRoot) {
     const next = ch.settings?.newValue;
     if (!next) return;
     Object.assign(s, next);
-    paintTheme(next.theme || 'light');
+    refreshTheme();
     for (const k of FIELDS) {
       const el = $(k);
       if (!el || next[k] == null) continue;
@@ -285,7 +284,6 @@ export async function initSettings(root, themeRoot) {
   };
   chrome.storage?.onChanged?.addListener?.(onStorageChanged);
 
-  initCompanionUI($);
   initFoldersUI($, themeRoot);
 }
 
@@ -492,110 +490,160 @@ function detectBrowserName() {
   return 'Chromium';
 }
 
-function sendCompanionMessage(payload) {
+function sendCompanionMessage(payload, timeout = 2000) {
   return new Promise((resolve, reject) => {
-    if (typeof chrome?.runtime?.sendNativeMessage !== 'function') {
-      reject(new Error('Native messaging API unavailable'));
-      return;
-    }
+    const timer = setTimeout(() => reject(new Error('The companion did not respond.')), timeout);
     try {
       chrome.runtime.sendNativeMessage(NATIVE_HOST_ID, payload, (response) => {
-        const err = chrome.runtime.lastError;
-        if (err) reject(new Error(err.message || 'Native host unavailable'));
+        clearTimeout(timer);
+        const error = chrome.runtime.lastError;
+        if (error) reject(new Error(error.message));
         else resolve(response || {});
       });
-    } catch (e) {
-      reject(e);
+    } catch (error) {
+      clearTimeout(timer);
+      reject(error);
     }
   });
 }
 
-function isWindowsPlatform() {
-  const plat = String(navigator.userAgentData?.platform || navigator.platform || '').toLowerCase();
-  if (plat) return plat.includes('win');
-  return /windows/i.test(navigator.userAgent || '');
+const COMPANION_STATUS = 'desktopCompanionStatus';
+let companionProbe;
+
+async function probeCompanion() {
+  if (!companionProbe) {
+    companionProbe = (async () => {
+      try {
+        const status = await sendCompanionMessage({ cmd: 'status' });
+        if (status.installed) {
+          const cached = { ...status, checkedAt: Date.now() };
+          void chrome.storage.session?.set({ [COMPANION_STATUS]: cached }).catch(() => {});
+        }
+        return status;
+      } catch (error) {
+        void chrome.storage.session?.remove(COMPANION_STATUS).catch(() => {});
+        if (/host not found|specified native messaging host|access.*forbidden/i.test(error.message)) return {};
+        throw error;
+      } finally {
+        companionProbe = null;
+      }
+    })();
+  }
+  return companionProbe;
 }
 
 function initCompanionUI($) {
-  const section = $('companion-section');
-  const pill = $('companionStatusPill');
-  const stateEl = $('companionState');
-  const installBtn = $('companionInstall');
-  const uninstallBtn = $('companionUninstall');
-  const refreshBtn = $('companionRefresh');
-  if (!section || !stateEl || !installBtn || !uninstallBtn || !refreshBtn) return;
+  const state = $('companionState');
+  if (!state) return;
+  const badge = $('companionStatusPill');
+  const install = $('companionInstall');
+  const installLabel = $('companionInstallLabel');
+  const refresh = $('companionRefresh');
+  const uninstall = $('companionUninstall');
+  const note = $('companionNote');
+  const platform = navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || '';
 
-  const setStatus = (state, text) => {
-    if (pill) pill.dataset.state = state;
-    stateEl.textContent = text;
+  function setStatus(value, label) {
+    badge.dataset.state = value;
+    state.textContent = label;
+  }
+
+  function setNote(label) {
+    note.hidden = !label;
+    note.textContent = label;
+  }
+
+  $('companionFolders').onclick = () => {
+    $('tab-general').click();
+    $('folderAdd').scrollIntoView({ block: 'nearest' });
+    $('folderAdd').focus({ preventScroll: true });
   };
 
-  if (!isWindowsPlatform()) {
-    setStatus('unsupported', 'Unavailable on this OS — companion is currently available only for Windows.');
-    installBtn.disabled = true;
-    uninstallBtn.hidden = true;
-    refreshBtn.onclick = () => setStatus('unsupported', 'Unavailable on this OS — companion is currently available only for Windows.');
+  if (!/^win|\bwindows\b/i.test(platform)) {
+    $('companionActions').hidden = true;
+    $('companionExplorer').hidden = true;
+    setStatus('unsupported', 'Native integration is available on Windows');
     return;
   }
 
-  const detected = detectBrowserName();
+  const browser = detectBrowserName();
+  const setupPath = 'windows-shell/dist/KodabraReader-Setup.exe';
 
-  async function refreshStatus() {
-    setStatus('checking', `Checking companion status (${detected})…`);
-    refreshBtn.disabled = true;
-    try {
-      const resp = await sendCompanionMessage({ cmd: 'status' });
-      if (resp && resp.installed) {
-        const b = resp.browser || detected;
-        setStatus('installed', `Installed for ${b}` + (resp.version ? ` (v${resp.version})` : '') + '.');
-        installBtn.textContent = 'Reinstall';
-        uninstallBtn.hidden = false;
-      } else {
-        setStatus('missing', `Not installed · Detected browser: ${detected}.`);
-        installBtn.textContent = 'Install companion';
-        uninstallBtn.hidden = true;
-      }
-    } catch {
-      setStatus('missing', `Not installed · Detected browser: ${detected}.`);
-      installBtn.textContent = 'Install companion';
-      uninstallBtn.hidden = true;
-    } finally {
-      refreshBtn.disabled = false;
+  function showStatus(result) {
+    if (result.installed) {
+      const version = result.version ? ' · v' + result.version : '';
+      setStatus('installed', 'Connected to ' + (result.browser || browser) + version);
+      installLabel.textContent = 'Reinstall';
+      uninstall.hidden = false;
+    } else {
+      setStatus('missing', 'Companion not installed');
+      installLabel.textContent = 'Download setup';
+      uninstall.hidden = true;
     }
   }
 
-  installBtn.onclick = () => {
-    const url = chrome.runtime.getURL('windows-shell/dist/KodabraReader-Setup.exe');
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'KodabraReader-Setup.exe';
-    a.click();
-    setStatus('checking', `Downloading KodabraReader-Setup.exe — run it to install for ${detected}, then select Refresh.`);
-  };
+  async function checkStatus({ useCache = false } = {}) {
+    refresh.disabled = true;
+    const pending = probeCompanion();
+    // Attach the rejection handler before waiting for the cache.
+    const result = (async () => {
+      try { return { status: await pending }; }
+      catch (error) { return { error }; }
+    })();
+    if (useCache) {
+      try {
+        const items = await chrome.storage.session?.get(COMPANION_STATUS);
+        const cached = items?.[COMPANION_STATUS];
+        if (cached?.installed && Date.now() - cached.checkedAt < 30_000) showStatus(cached);
+      } catch { /* Cache is optional. */ }
+    }
+    const checked = await result;
+    if (checked.error) {
+      setStatus('missing', checked.error.message);
+    } else {
+      showStatus(checked.status);
+    }
+    refresh.disabled = false;
+    return checked.status;
+  }
 
-  uninstallBtn.onclick = async () => {
-    uninstallBtn.disabled = true;
-    installBtn.disabled = true;
-    setStatus('checking', 'Uninstalling Windows companion…');
+  install.onclick = async () => {
+    install.disabled = true;
+    const url = chrome.runtime.getURL(setupPath);
+    setNote('Starting download…');
     try {
-      const resp = await sendCompanionMessage({ cmd: 'uninstall' });
-      if (resp && resp.error) {
-        setStatus('missing', 'Uninstall failed: ' + resp.error);
-      } else {
-        await new Promise((r) => setTimeout(r, 1500));
-        await refreshStatus();
-        return;
-      }
-    } catch (e) {
-      setStatus('missing', 'Uninstall error: ' + (e?.message || e));
+      await chrome.downloads.download({ url, filename: 'KodabraReader-Setup.exe', saveAs: false });
+      setNote('Open KodabraReader-Setup.exe from your downloads, then check status here.');
+    } catch (error) {
+      setNote(error?.message || 'The download could not start.');
     } finally {
-      uninstallBtn.disabled = false;
-      installBtn.disabled = false;
+      install.disabled = false;
     }
   };
 
-  refreshBtn.onclick = () => { void refreshStatus(); };
-  void refreshStatus();
+  uninstall.onclick = async () => {
+    uninstall.disabled = install.disabled = refresh.disabled = true;
+    setNote('');
+    try {
+      const response = await sendCompanionMessage({ cmd: 'uninstall' });
+      if (!response.uninstalling) throw new Error(response.error || 'Uninstall could not start.');
+      void chrome.storage.session?.remove(COMPANION_STATUS).catch(() => {});
+      for (const delay of [150, 300, 600]) {
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        const status = await checkStatus();
+        if (status && !status.installed) return;
+        refresh.disabled = true;
+      }
+      setNote('Uninstall started. Check status again if it still shows as connected.');
+    } catch (error) {
+      setNote(error.message);
+    } finally {
+      uninstall.disabled = install.disabled = refresh.disabled = false;
+    }
+  };
+
+  refresh.onclick = () => { setNote(''); void checkStatus(); };
+  void checkStatus({ useCache: true });
 }
 
 if (location.pathname === '/popup/popup.html') {

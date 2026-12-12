@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 const BOOT_HEAD_SRC = fs.readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'boot-head.js'), 'utf8');
 
-function runBootHead({ search = '', storage = {} } = {}) {
+function runBootHead({ search = '', storage = {}, embedded = false, dark = false } = {}) {
   const store = new Map(Object.entries(storage));
   const appended = [];
   const document = {
@@ -31,7 +31,10 @@ function runBootHead({ search = '', storage = {} } = {}) {
       store.set(k, String(v));
     },
   };
+  const window = { matchMedia: () => ({ matches: dark }) };
+  window.top = embedded ? {} : window;
   const sandbox = {
+    window,
     document,
     location: { search },
     localStorage,
@@ -58,7 +61,8 @@ test('boot-head restores saved theme and pageTheme and defaults invalid values',
   });
   assert.equal(adaptiveParchment.dataset.theme, 'parchment');
   assert.equal(adaptiveParchment.dataset.pageChoice, 'adaptive');
-  assert.equal(adaptiveParchment.dataset.page, 'parchment');
+  assert.equal(adaptiveParchment.dataset.page, 'light');
+  assert.equal(runBootHead({ dark: true }).dataset.page, 'dark');
 
   const invalid = runBootHead({
     storage: { 'kodabra:theme': 'neon', 'kodabra:pageTheme': 'bogus' },
@@ -66,6 +70,15 @@ test('boot-head restores saved theme and pageTheme and defaults invalid values',
   assert.equal(invalid.dataset.theme, 'light');
   assert.equal(invalid.dataset.pageChoice, 'adaptive');
   assert.equal(invalid.dataset.page, 'light');
+});
+
+test('embedded files use the host theme before partitioned storage is available', () => {
+  const options = { search: '?file=https%3A%2F%2Fexample.com%2Fdoc.pdf&theme=parchment' };
+  const embedded = runBootHead({ ...options, embedded: true });
+  assert.equal(embedded.dataset.theme, 'parchment');
+  assert.equal(embedded.dataset.page, 'light');
+  assert.equal(runBootHead(options).dataset.theme, 'light');
+  assert.equal(runBootHead({ search: '?theme=bad', embedded: true }).dataset.theme, 'light');
 });
 
 test('boot-head resolves format icon from file, src fallback, cached fmt, and Home default', () => {

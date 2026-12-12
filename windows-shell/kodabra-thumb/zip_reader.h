@@ -21,14 +21,44 @@ inline uint32_t read_u32(const uint8_t* p) {
          (static_cast<uint32_t>(p[3]) << 24);
 }
 
+inline uint64_t read_u64(const uint8_t* p) {
+  return static_cast<uint64_t>(read_u32(p)) |
+         (static_cast<uint64_t>(read_u32(p + 4)) << 32);
+}
+
 struct ZipEntry {
   std::string name;
   uint16_t method = 0;
-  uint32_t comp_size = 0;
-  uint32_t uncomp_size = 0;
-  uint32_t local_offset = 0;
+  uint64_t comp_size = 0;
+  uint64_t uncomp_size = 0;
+  uint64_t local_offset = 0;
   bool is_dir = false;
 };
+
+struct ByteReader {
+  uint64_t size = 0;
+  void* ctx = nullptr;
+  bool (*read_at)(void* ctx, uint64_t offset, uint8_t* dst, size_t count) = nullptr;
+};
+
+struct MemReaderCtx {
+  const uint8_t* data = nullptr;
+  size_t size = 0;
+};
+
+inline bool MemReadAt(void* ctx, uint64_t offset, uint8_t* dst, size_t count) {
+  const auto* m = static_cast<const MemReaderCtx*>(ctx);
+  if (!m || !m->data) return false;
+  if (offset > m->size || count > m->size - static_cast<size_t>(offset)) return false;
+  if (count > 0) {
+    std::memcpy(dst, m->data + static_cast<size_t>(offset), count);
+  }
+  return true;
+}
+
+inline ByteReader MakeMemoryReader(const MemReaderCtx& mem) {
+  return ByteReader{mem.size, const_cast<MemReaderCtx*>(&mem), &MemReadAt};
+}
 
 struct BitReader {
   const uint8_t* data = nullptr;
@@ -275,73 +305,165 @@ inline bool inflate_deflate(const uint8_t* src, size_t src_len, size_t max_out, 
   return true;
 }
 
-inline bool parse_entries(const uint8_t* data, size_t size, std::vector<ZipEntry>& entries) {
+inline bool parse_entries_reader(const ByteReader& reader, std::vector<ZipEntry>& entries) {
   entries.clear();
-  if (!data || size < 22) return false;
+  if (!reader.read_at || reader.size < 22) return false;
 
-  size_t min_eocd = size > 65557 ? size - 65557 : 0;
-  size_t eocd_pos = SIZE_MAX;
-  for (size_t pos = size - 22;; --pos) {
-    if (read_u32(data + pos) == 0x06054b50u) {
-      uint16_t comment_len = read_u16(data + pos + 20);
-      if (pos + 22 + comment_len == size) {
-        eocd_pos = pos;
+  uint64_t tail_len_u64 = std::min<uint64_t>(reader.size, 65557ull);
+  uint64_t tail_off = reader.size - tail_len_u64;
+  size_t tail_len = static_cast<size_t>(tail_len_u64);
+  std::vector<uint8_t> tail(tail_len);
+  if (!reader.read_at(reader.ctx, tail_off, tail.data(), tail_len)) return false;
+
+  size_t eocd_rel = SIZE_MAX;
+  size_t fallback_rel = SIZE_MAX;
+  for (size_t pos = tail_len - 22;; --pos) {
+    if (read_u32(tail.data() + pos) == 0x06054b50u) {
+      uint16_t comment_len = read_u16(tail.data() + pos + 20);
+      if (tail_off + pos + 22 + comment_len == reader.size) {
+        eocd_rel = pos;
         break;
       }
+      if (fallback_rel == SIZE_MAX && pos + 22 + comment_len <= tail_len) {
+        fallback_rel = pos;
+      }
     }
-    if (pos == min_eocd) break;
+    if (pos == 0) break;
   }
-  if (eocd_pos == SIZE_MAX) return false;
+  if (eocd_rel == SIZE_MAX) eocd_rel = fallback_rel;
+  if (eocd_rel == SIZE_MAX) return false;
 
-  uint16_t total_entries = read_u16(data + eocd_pos + 10);
-  uint32_t cd_size = read_u32(data + eocd_pos + 12);
-  uint32_t cd_offset = read_u32(data + eocd_pos + 16);
-  if (static_cast<uint64_t>(cd_offset) + cd_size > eocd_pos) return false;
+  uint64_t eocd_abs = tail_off + eocd_rel;
+  uint64_t total_entries = read_u16(tail.data() + eocd_rel + 10);
+  uint64_t cd_size = read_u32(tail.data() + eocd_rel + 12);
+  uint64_t cd_offset = read_u32(tail.data() + eocd_rel + 16);
 
-  size_t p = cd_offset;
-  size_t cd_end = cd_offset + cd_size;
-  entries.reserve(total_entries);
-  for (uint16_t idx = 0; idx < total_entries && p + 46 <= cd_end; ++idx) {
-    if (read_u32(data + p) != 0x02014b50u) return false;
-    uint16_t method = read_u16(data + p + 10);
-    uint32_t comp_size = read_u32(data + p + 20);
-    uint32_t uncomp_size = read_u32(data + p + 24);
-    uint16_t fname_len = read_u16(data + p + 28);
-    uint16_t extra_len = read_u16(data + p + 30);
-    uint16_t comment_len = read_u16(data + p + 32);
-    uint32_t local_offset = read_u32(data + p + 42);
+  bool maybe_zip64 = (total_entries == 0xFFFFu || cd_size == 0xFFFFFFFFu || cd_offset == 0xFFFFFFFFu);
+  if (eocd_abs >= 20) {
+    uint8_t loc[20]{};
+    bool got_loc = false;
+    if (eocd_rel >= 20) {
+      std::memcpy(loc, tail.data() + eocd_rel - 20, 20);
+      got_loc = true;
+    } else {
+      got_loc = reader.read_at(reader.ctx, eocd_abs - 20, loc, 20);
+    }
+    if (got_loc && read_u32(loc) == 0x07064b50u) {
+      uint64_t zip64_eocd_off = read_u64(loc + 8);
+      if (zip64_eocd_off + 56 <= eocd_abs) {
+        uint8_t zrec[56]{};
+        if (reader.read_at(reader.ctx, zip64_eocd_off, zrec, 56) && read_u32(zrec) == 0x06064b50u) {
+          total_entries = read_u64(zrec + 32);
+          cd_size = read_u64(zrec + 40);
+          cd_offset = read_u64(zrec + 48);
+          maybe_zip64 = false;
+        }
+      }
+    }
+  }
+  if (maybe_zip64 && (cd_size == 0xFFFFFFFFu || cd_offset == 0xFFFFFFFFu)) {
+    return false;
+  }
+
+  constexpr uint64_t kMaxCdBytes = 32ull * 1024ull * 1024ull;
+  if (cd_size == 0 || cd_size > kMaxCdBytes || cd_offset > reader.size || cd_size > reader.size - cd_offset) {
+    return false;
+  }
+
+  std::vector<uint8_t> cd(static_cast<size_t>(cd_size));
+  if (!reader.read_at(reader.ctx, cd_offset, cd.data(), cd.size())) return false;
+
+  size_t p = 0;
+  size_t cd_end = cd.size();
+  entries.reserve(static_cast<size_t>(std::min<uint64_t>(total_entries, 200000ull)));
+  for (uint64_t idx = 0; idx < total_entries && p + 46 <= cd_end; ++idx) {
+    if (read_u32(cd.data() + p) != 0x02014b50u) return false;
+    uint16_t method = read_u16(cd.data() + p + 10);
+    uint64_t comp_size = read_u32(cd.data() + p + 20);
+    uint64_t uncomp_size = read_u32(cd.data() + p + 24);
+    uint16_t fname_len = read_u16(cd.data() + p + 28);
+    uint16_t extra_len = read_u16(cd.data() + p + 30);
+    uint16_t comment_len = read_u16(cd.data() + p + 32);
+    uint64_t local_offset = read_u32(cd.data() + p + 42);
     size_t next_p = p + 46 + fname_len + extra_len + comment_len;
     if (next_p > cd_end) return false;
 
-    std::string name(reinterpret_cast<const char*>(data + p + 46), fname_len);
-    bool is_dir = !name.empty() && name.back() == '/';
+    if (uncomp_size == 0xFFFFFFFFu || comp_size == 0xFFFFFFFFu || local_offset == 0xFFFFFFFFu) {
+      size_t ep = p + 46 + fname_len;
+      size_t ep_end = ep + extra_len;
+      while (ep + 4 <= ep_end) {
+        uint16_t hid = read_u16(cd.data() + ep);
+        uint16_t hsz = read_u16(cd.data() + ep + 2);
+        ep += 4;
+        if (ep + hsz > ep_end) break;
+        if (hid == 0x0001u) {
+          size_t zp = ep;
+          size_t zend = ep + hsz;
+          if (uncomp_size == 0xFFFFFFFFu && zp + 8 <= zend) {
+            uncomp_size = read_u64(cd.data() + zp);
+            zp += 8;
+          }
+          if (comp_size == 0xFFFFFFFFu && zp + 8 <= zend) {
+            comp_size = read_u64(cd.data() + zp);
+            zp += 8;
+          }
+          if (local_offset == 0xFFFFFFFFu && zp + 8 <= zend) {
+            local_offset = read_u64(cd.data() + zp);
+            zp += 8;
+          }
+          break;
+        }
+        ep += hsz;
+      }
+    }
+
+    std::string name(reinterpret_cast<const char*>(cd.data() + p + 46), fname_len);
+    bool is_dir = !name.empty() && (name.back() == '/' || name.back() == '\\');
     entries.push_back(ZipEntry{std::move(name), method, comp_size, uncomp_size, local_offset, is_dir});
     p = next_p;
   }
   return !entries.empty();
 }
 
-inline bool read_entry(const uint8_t* data, size_t size, const ZipEntry& e, size_t max_bytes, std::vector<uint8_t>& out) {
+inline bool read_entry_reader(const ByteReader& reader, const ZipEntry& e, size_t max_bytes, std::vector<uint8_t>& out) {
   out.clear();
-  if (e.is_dir || e.uncomp_size > max_bytes) return false;
-  if (static_cast<uint64_t>(e.local_offset) + 30 > size) return false;
-  if (read_u32(data + e.local_offset) != 0x04034b50u) return false;
+  if (!reader.read_at || e.is_dir || e.uncomp_size > max_bytes) return false;
+  if (e.method == 0 && e.comp_size > max_bytes) return false;
+  if (e.method == 8 && e.comp_size > static_cast<uint64_t>(max_bytes) * 2ull) return false;
+  if (e.method != 0 && e.method != 8) return false;
+  if (e.local_offset > reader.size || 30 > reader.size - e.local_offset) return false;
 
-  uint16_t fname_len = read_u16(data + e.local_offset + 26);
-  uint16_t extra_len = read_u16(data + e.local_offset + 28);
-  uint64_t payload_off = static_cast<uint64_t>(e.local_offset) + 30 + fname_len + extra_len;
-  if (payload_off + e.comp_size > size) return false;
+  uint8_t lhdr[30]{};
+  if (!reader.read_at(reader.ctx, e.local_offset, lhdr, 30)) return false;
+  if (read_u32(lhdr) != 0x04034b50u) return false;
 
-  const uint8_t* payload = data + payload_off;
+  uint16_t fname_len = read_u16(lhdr + 26);
+  uint16_t extra_len = read_u16(lhdr + 28);
+  uint64_t payload_off = e.local_offset + 30ull + fname_len + extra_len;
+  if (payload_off > reader.size || e.comp_size > reader.size - payload_off) return false;
+
+  std::vector<uint8_t> comp(static_cast<size_t>(e.comp_size));
+  if (e.comp_size > 0 && !reader.read_at(reader.ctx, payload_off, comp.data(), comp.size())) return false;
+
   if (e.method == 0) {
-    if (e.comp_size > max_bytes) return false;
-    out.assign(payload, payload + e.comp_size);
+    out = std::move(comp);
     return true;
   }
-  if (e.method == 8) {
-    return inflate_deflate(payload, e.comp_size, max_bytes, out);
-  }
-  return false;
+  return inflate_deflate(comp.data(), comp.size(), max_bytes, out);
+}
+
+inline bool parse_entries(const uint8_t* data, size_t size, std::vector<ZipEntry>& entries) {
+  entries.clear();
+  if (!data || size < 22) return false;
+  MemReaderCtx mem{data, size};
+  return parse_entries_reader(MakeMemoryReader(mem), entries);
+}
+
+inline bool read_entry(const uint8_t* data, size_t size, const ZipEntry& e, size_t max_bytes, std::vector<uint8_t>& out) {
+  out.clear();
+  if (!data) return false;
+  MemReaderCtx mem{data, size};
+  return read_entry_reader(MakeMemoryReader(mem), e, max_bytes, out);
 }
 
 }  // namespace kodabra_zip

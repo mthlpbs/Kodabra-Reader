@@ -328,7 +328,8 @@ async function drawAnnots(doc, page, entry, annots, { font, LineCapStyle, PDFHex
             page.drawSvgPath(pathFromPoints(a.points, toPdf), { x: 0, y: 0, borderColor: color, borderWidth: a.width, borderOpacity: opacity, borderLineCap: LineCapStyle.Round });
           break;
         case 'rect': case 'ellipse': case 'whiteout': {
-          const pts = a.type === 'ellipse' ? ellipsePts(a.x, a.y, a.w, a.h) : rectPts(a.x, a.y, a.w, a.h);
+          const pts = a.vertices ? a.vertices.map(([u, v]) => [a.x + u * a.w, a.y + v * a.h])
+            : a.type === 'ellipse' ? ellipsePts(a.x, a.y, a.w, a.h) : rectPts(a.x, a.y, a.w, a.h);
           const fill = a.type === 'whiteout' ? hexToRgb(a.fill || '#ffffff') : a.fill ? hexToRgb(a.fill) : undefined;
           page.drawSvgPath(pathFromPoints(pts, toPdf, true), {
             x: 0, y: 0, color: fill, opacity: a.type === 'whiteout' ? 1 : (a.fillOpacity ?? opacity),

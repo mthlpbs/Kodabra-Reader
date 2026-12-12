@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod clipboard;
 use std::env;
 use std::ffi::c_void;
 use std::fs::{self, File};
@@ -208,6 +209,36 @@ struct Config {
     extension_id: Option<String>,
     msix_http_progid: Option<String>,
     msix_aumid: Option<String>,
+}
+
+fn reader_theme_path() -> Option<PathBuf> {
+    env::var_os("LOCALAPPDATA").map(|local| PathBuf::from(local).join("KodabraReader").join("reader-theme"))
+}
+
+fn valid_reader_theme(theme: &str) -> bool {
+    matches!(theme, "light" | "sepia" | "parchment" | "dark" | "black")
+}
+
+fn read_reader_theme() -> String {
+    reader_theme_path()
+        .and_then(|path| fs::read_to_string(path).ok())
+        .filter(|theme| valid_reader_theme(theme))
+        .unwrap_or_else(|| "light".to_string())
+}
+
+fn save_reader_theme(req_json: &str) -> bool {
+    let Some(theme) = extract_json_string_field(req_json, "theme") else {
+        return false;
+    };
+    let Some(path) = reader_theme_path().filter(|_| valid_reader_theme(&theme)) else {
+        return false;
+    };
+    let staging = path.with_extension(format!("{}.tmp", std::process::id()));
+    let saved = fs::write(&staging, theme).and_then(|()| fs::rename(&staging, &path)).is_ok();
+    if !saved {
+        let _ = fs::remove_file(&staging);
+    }
+    saved
 }
 
 fn read_config() -> Config {
@@ -930,26 +961,32 @@ fn render_open_html(
     let esc_href = html_escape(viewer_target);
     let esc_browser = html_escape(browser_label);
     let esc_ext_url = html_escape(ext_page_url);
+    let loading_css = include_str!("../../../viewer/loading-scene.css");
+    let theme = read_reader_theme();
+    let scheme = if matches!(theme.as_str(), "dark" | "black") { "dark" } else { "light" };
     format!(
         r#"<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
+  <meta name="color-scheme" content="only {scheme}" />
   <title>Opening {esc_name} in Kodabra Reader…</title>
   <style>
-    :root {{ color-scheme: light dark; }}
+    :root {{ color-scheme: only {scheme}; }}
     * {{ box-sizing: border-box; }}
     body {{
       margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px;
       font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      background: Canvas; color: CanvasText;
     }}
-    .card {{
-      width: 100%; max-width: 480px; padding: 24px 26px; border-radius: 16px;
-      border: 1px solid color-mix(in srgb, CanvasText 14%, transparent);
-      background: color-mix(in srgb, CanvasText 3%, Canvas);
-      box-shadow: 0 10px 30px color-mix(in srgb, CanvasText 8%, transparent);
+    .card {{ width:min(100%,460px); }}
+    [hidden] {{ display:none !important; }}
+    #state-missing {{
+      padding:24px;border-radius:16px;
+      background:Canvas;color:CanvasText;
+      box-shadow:0 12px 36px #121c3033;
     }}
+    body:has(#state-missing:not([hidden])) {{ background:Canvas;color:CanvasText; }}
+    .opening-link {{ margin:20px 0 0;font-size:13px;color:var(--loading-subtle); }}
     h1 {{ margin: 0 0 8px; font-size: 16px; font-weight: 600; }}
     p {{ margin: 0 0 10px; opacity: 0.82; word-break: break-word; }}
     ol {{ margin: 10px 0 16px; padding-left: 20px; opacity: 0.85; }}
@@ -978,13 +1015,19 @@ fn render_open_html(
     }}
     button:hover {{ filter: brightness(1.06); }}
   </style>
+  <style>{loading_css}</style>
 </head>
-<body>
+<body class="loading-scene" data-theme="{theme}">
   <div class="card">
-    <div id="state-opening">
-      <h1>Opening in Kodabra Reader…</h1>
-      <p>{esc_name}</p>
-      <p><a id="open-link" href="{esc_href}">Open reader</a></p>
+    <div id="state-opening" class="loading-stage">
+      <div class="loading-book" aria-hidden="true">
+        <span class="loading-leaf loading-leaf-left"></span>
+        <span class="loading-leaf loading-leaf-right"></span>
+        <span class="loading-page"></span>
+      </div>
+      <h1 class="loading-name">{esc_name}</h1>
+      <p class="loading-status" role="status">Opening in Kodabra Reader…</p>
+      <a class="opening-link" id="open-link" href="{esc_href}">Open reader</a>
     </div>
     <div id="state-missing" hidden>
       <span class="warn-pill">Extension unavailable</span>
@@ -1701,6 +1744,12 @@ fn handle_list_dir(req_json: &str) -> Result<String, String> {
 fn handle_native_message<F: FnOnce() -> Result<(), String>>(req_json: &str, cfg: &Config, uninstall_fn: F) -> String {
     let cmd = extract_json_string_field(req_json, "cmd").unwrap_or_else(|| "status".to_string());
     match cmd.as_str() {
+        "copy_drawing" => {
+            let copied = extract_json_string_field(req_json, "emf").is_some_and(|hex| clipboard::copy(&hex));
+            format!(r#"{{"copied":{}}}"#, copied)
+        }
+        "set_reader_theme" if save_reader_theme(req_json) => r#"{"ok":true,"themeSaved":true}"#.to_string(),
+        "set_reader_theme" => r#"{"ok":false,"themeSaved":false}"#.to_string(),
         "uninstall" => match uninstall_fn() {
             Ok(()) => r#"{"ok":true,"uninstalling":true}"#.to_string(),
             Err(e) => format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e)),
@@ -2183,6 +2232,7 @@ mod tests {
             "Dia",
         );
         let html = String::from_utf8(html_bytes).unwrap();
+        assert!(html.contains("name=\"color-scheme\" content=\"only "));
         assert!(html.contains("chrome-extension://ext123/icons/formats/pdf.png"));
         assert!(html.contains("Kodabra Reader extension is not installed"));
         assert!(html.contains("uninstalled or disabled in Dia"));

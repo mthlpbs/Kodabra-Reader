@@ -1,7 +1,12 @@
-import { $, $$, h, icon, esc, toast, loading, Library, fileId, getSettings, setSettings, TTS, readAsDataURL, hideMenu, showMenu, modal, PAGE_THEMES, formatIconUrl, openSettingsPanel } from './util.js';
+import { linkedSettings } from '../shared/settings.js';
+import { installSidebarSwipe } from './sidebar-swipe.js';
+import { $, $$, h, icon, ib, esc, setSmoothText, toast, loading, showDownloadProgress, downloadBlob, Library, fileId, getSettings, setSettings, TTS, readAsDataURL, hideMenu, showMenu, modal, PAGE_THEMES, formatIconUrl, openSettingsPanel } from './util.js';
 import { hyperlinkMenuItem, rememberLinksInSheet } from './web-search.js';
-import { formatSourcePath } from './source-path.js';
+import { canKeepLocalAddress } from '../shared/original-file-address.js';
 import { initHome } from './home.js';
+import { getAutoHideForFormat, setAutoHideForFormat, autoHideMenuItems, normalizeFormatKey, formatSupportsProgressBar } from './chrome-autohide.js';
+
+import { isLocalHandoff, isWebDocument, readDocumentResponse } from './document-transfer.js';
 
 const THEMES = ['light', 'sepia', 'parchment', 'dark', 'black'];
 const normalizeTheme = (t) => (THEMES.includes(t) ? t : 'light');
@@ -9,7 +14,7 @@ const VALID_PAGE_THEMES = new Set(['adaptive', ...THEMES]);
 const normalizePageTheme = (p) => (VALID_PAGE_THEMES.has(p) ? p : 'adaptive');
 const ui = {
   center: $('#tb-center'), right: $('#tb-right-mode'), sidebar: $('#sidebar'), sidebarContent: $('#sidebar-content'), status: $('#statusbar'),
-  propbar: $('#propbar'), view: $('#view'), title: $('#doc-title-text'), path: $('#doc-path'),
+  propbar: $('#propbar'), view: $('#view'), title: $('#doc-title-text'), subtitle: $('#doc-subtitle'),
 };
 const BRAND_ICON = chrome.runtime.getURL('icons/icon128.png');
 let activeFavicon = '';
@@ -27,53 +32,36 @@ function setFavicon(href, force = false) {
   link.href = base;
   document.head.append(link);
 }
-function paintTitle(text, format, _source, { forceTitleUpdate = false } = {}) {
-  ui.title.textContent = text;
+function paintSubtitle(text) {
+  const clean = String(text || '').trim();
+  ui.subtitle.title = clean;
+  setSmoothText(ui.subtitle, clean);
+}
+
+function paintTitle(text, format, { filename, forceTitleUpdate = false, resetSubtitle = false } = {}) {
+  ui.title.textContent = text === filename ? text.replace(/(?<=.)\.(?:fb2\.zip|[a-z][a-z0-9]*)$/i, '') : text;
   const nextTitle = format ? text + ' — Kodabra' : 'Kodabra Reader';
-  if (forceTitleUpdate && document.title === nextTitle) {
-    document.title = '\u200b';
-  }
+  if (forceTitleUpdate && document.title === nextTitle) document.title = '\u200b';
   document.title = nextTitle;
   setFavicon(format ? formatIconUrl(format) : '', forceTitleUpdate);
-  if (ui.path) {
-    ui.path.textContent = '';
-    ui.path.removeAttribute('title');
-    delete ui.path.dataset.raw;
-    ui.path.hidden = true;
-  }
+  if (resetSubtitle || !format) paintSubtitle('');
 }
-if (ui.path) {
-  ui.path.onclick = () => {
-    const raw = ui.path.dataset.raw;
-    if (!raw) return;
-    navigator.clipboard?.writeText(raw).then(() => toast('Copied file path', '', 1400)).catch(() => {});
-  };
-}
+
 let current = null; // active reader instance
 const hostedPdf = window.top !== window;
 const _initParams = new URLSearchParams(location.search);
 const initialFile = _initParams.get('file');
+const initialId = _initParams.get('id');
 const initialSource = _initParams.get('src') || '';
 let curNavIdx = Number(history.state?.navIdx) || 0;
 let navSeq = 0;
 
 function buildDocUrl(id, activeSource, displayPath = '') {
-  const u = new URL(location.href);
-  const cleanSourceParam = (raw) => String(raw || '').replace(/&/g, '%26');
-  if (activeSource) {
-    return `${u.pathname}?file=${cleanSourceParam(activeSource)}&id=${encodeURIComponent(id)}`;
-  }
-  if (displayPath) {
-    const encodedPath = String(displayPath)
-      .split('/')
-      .filter(Boolean)
-      .map((seg) => encodeURIComponent(seg))
-      .join('/');
-    if (encodedPath) {
-      return `${u.pathname}?path=${encodedPath}&id=${encodeURIComponent(id)}`;
-    }
-  }
-  return `${u.pathname}?id=${encodeURIComponent(id)}`;
+  const url = new URL(location.pathname, location.href);
+  if (activeSource) url.searchParams.set('file', activeSource);
+  else if (displayPath) url.searchParams.set('path', displayPath);
+  url.searchParams.set('id', id);
+  return url.pathname + url.search;
 }
 
 function syncHistoryUrl(nextUrl, stateData, mode = 'push') {
@@ -107,13 +95,119 @@ async function applyTheme(t) {
   btn.innerHTML = icon(safe === 'light' || safe === 'sepia' || safe === 'parchment' ? 'moon' : 'sun');
   btn.title = 'Theme: ' + safe;
 }
+let readerTheme = 'light';
 let pageChoice = 'adaptive';
 let syncThemeWithPage = false;
-function applyPageTheme(choice, appTheme) {
-  pageChoice = normalizePageTheme(choice);
-  const resolved = pageChoice === 'adaptive' ? normalizeTheme(appTheme) : pageChoice;
+let chromeAutoHideMap = {};
+let activeDocFormat = '';
+let hideHeaderTimer = 0;
+let hideProgressTimer = 0;
+
+function applyAutoHide(format = activeDocFormat) {
+  const key = normalizeFormatKey(format);
+  const atHome = document.body.classList.contains('at-home') || !key;
+  const state = atHome ? { header: false, progress: false } : getAutoHideForFormat(chromeAutoHideMap, key);
+  const allowProgress = !atHome && formatSupportsProgressBar(key);
+  clearTimeout(hideHeaderTimer);
+  clearTimeout(hideProgressTimer);
+  document.body.classList.toggle('autohide-header', state.header);
+  document.body.classList.toggle('autohide-progress', allowProgress && state.progress);
+  if (!state.header) document.body.classList.remove('reveal-header');
+  if (!allowProgress || !state.progress) document.body.classList.remove('reveal-progress');
+}
+
+function setAutoHidePart(format, part, enabled) {
+  const key = normalizeFormatKey(format || activeDocFormat);
+  if (!key) return;
+  chromeAutoHideMap = setAutoHideForFormat(chromeAutoHideMap, key, part, enabled);
+  applyAutoHide(key);
+  persistSettings({ chromeAutoHide: chromeAutoHideMap });
+}
+
+function buildAutoHideMenuItems(format = activeDocFormat) {
+  return autoHideMenuItems(format, {
+    getState: (k) => getAutoHideForFormat(chromeAutoHideMap, k),
+    onToggle: (part, on, k) => setAutoHidePart(k, part, on),
+  });
+}
+
+function updateAutoHidePointer(clientX, clientY, target) {
+  if (!activeDocFormat || document.body.classList.contains('at-home')) return;
+  if (document.body.classList.contains('autohide-header')) {
+    if (!sidebarClosed()) {
+      clearTimeout(hideHeaderTimer);
+      hideHeaderTimer = 0;
+      document.body.classList.add('reveal-header');
+    } else {
+      const shown = document.body.classList.contains('reveal-header');
+      const enterHeader = clientY <= 18;
+      const keepHeader = clientY <= 64 || Boolean(target?.closest?.('#topbar, .tool-pop, .menu, #propbar:not([hidden]), #sidebar'));
+      if ((!shown && enterHeader) || (shown && keepHeader)) {
+        clearTimeout(hideHeaderTimer);
+        hideHeaderTimer = 0;
+        document.body.classList.add('reveal-header');
+      } else if (shown && !hideHeaderTimer) {
+        hideHeaderTimer = setTimeout(() => {
+          hideHeaderTimer = 0;
+          if (sidebarClosed()) document.body.classList.remove('reveal-header');
+        }, 260);
+      }
+    }
+  }
+  if (document.body.classList.contains('autohide-progress')) {
+    const shown = document.body.classList.contains('reveal-progress');
+    const enterProgress = clientY >= window.innerHeight - 24;
+    const keepProgress = clientY >= window.innerHeight - 84 || Boolean(target?.closest?.('.bk-dock, .pdf-dock, .md-dock, .comic-dock, .comic-strip-wrap, .dock-info-pop'));
+    if ((!shown && enterProgress) || (shown && keepProgress)) {
+      clearTimeout(hideProgressTimer);
+      hideProgressTimer = 0;
+      document.body.classList.add('reveal-progress');
+    } else if (shown && !hideProgressTimer) {
+      hideProgressTimer = setTimeout(() => {
+        hideProgressTimer = 0;
+        document.body.classList.remove('reveal-progress');
+      }, 300);
+    }
+  }
+}
+
+addEventListener('pointermove', (e) => updateAutoHidePointer(e.clientX, e.clientY, e.target), { passive: true });
+document.addEventListener('mouseleave', () => {
+  if (document.body.classList.contains('autohide-header') && sidebarClosed() && !hideHeaderTimer) {
+    hideHeaderTimer = setTimeout(() => {
+      hideHeaderTimer = 0;
+      if (sidebarClosed()) document.body.classList.remove('reveal-header');
+    }, 320);
+  }
+  if (document.body.classList.contains('autohide-progress') && !hideProgressTimer) {
+    hideProgressTimer = setTimeout(() => {
+      hideProgressTimer = 0;
+      document.body.classList.remove('reveal-progress');
+    }, 360);
+  }
+});
+const systemDark = matchMedia('(prefers-color-scheme: dark)');
+systemDark.addEventListener('change', syncReaderColors);
+const pageColors = { light: '#fbfbfd', sepia: '#d7b98a', parchment: '#f6efe0', dark: '#1a1a1e', black: '#000000' };
+
+function syncBrowserColor() {
+  const root = document.documentElement;
+  const system = systemDark.matches ? 'dark' : 'light';
+  const followSystem = activeDocFormat && activeDocFormat !== 'pdf';
+  const theme = followSystem ? system : root.dataset.page;
+  const scheme = theme === 'black' || theme === 'dark' ? 'dark' : 'light';
+  const color = pageColors[theme] || pageColors[system];
+  document.querySelector('meta[name="theme-color"]').content = color;
+  document.querySelector('meta[name="color-scheme"]').content = 'only ' + scheme;
+  root.style.colorScheme = followSystem ? 'only ' + scheme : '';
+  // Keep controls legible when the chosen reader palette differs from the browser.
+  document.body.style.colorScheme = followSystem ? (/^(dark|black)$/.test(root.dataset.theme) ? 'only dark' : 'only light') : '';
+  if (hostedPdf) window.parent.postMessage({ type: 'kodabra:pageColor', color, scheme }, '*');
+}
+function applyPageTheme(resolved) {
   document.documentElement.dataset.page = resolved;
   document.documentElement.dataset.pageChoice = pageChoice;
+  syncBrowserColor();
   try { localStorage.setItem('kodabra:pageTheme', pageChoice); } catch {}
 }
 let settingsWriteQueue = Promise.resolve();
@@ -124,38 +218,35 @@ function persistSettings(patch) {
   settingsWriteQueue = run;
   return run.finally(() => { pendingSettingsWrites = Math.max(0, pendingSettingsWrites - 1); });
 }
+function syncReaderColors() {
+  const adaptive = readerTheme === 'black' ? 'black' : (systemDark.matches || readerTheme === 'dark' ? 'dark' : 'light');
+  const page = pageChoice === 'adaptive' ? adaptive : pageChoice;
+  const theme = syncThemeWithPage ? page : readerTheme;
+  const themeChanged = document.documentElement.dataset.theme !== theme;
+  applyTheme(theme);
+  applyPageTheme(page);
+  if (themeChanged) current?.onTheme?.(theme);
+}
+
 async function chooseTheme(t) {
-  const safe = normalizeTheme(t);
-  await applyTheme(safe);
-  applyPageTheme(pageChoice, safe);
-  current?.onTheme?.(safe);
-  toast('Theme: ' + safe[0].toUpperCase() + safe.slice(1), '', 1200);
-  await persistSettings({ theme: safe });
+  readerTheme = normalizeTheme(t);
+  if (syncThemeWithPage) pageChoice = readerTheme;
+  syncReaderColors();
+  toast('Theme: ' + readerTheme[0].toUpperCase() + readerTheme.slice(1), '', 1200);
+  await persistSettings({ theme: readerTheme });
 }
 async function choosePageTheme(id) {
-  const safeId = normalizePageTheme(id);
-  const prevTheme = document.documentElement.dataset.theme || 'light';
-  const nextTheme = syncThemeWithPage && safeId !== 'adaptive' && THEMES.includes(safeId) ? safeId : prevTheme;
-  if (nextTheme !== prevTheme) {
-    applyTheme(nextTheme);
-    current?.onTheme?.(nextTheme);
-  }
-  applyPageTheme(safeId, nextTheme);
-  toast(safeId === 'adaptive' ? 'Pages follow the app theme' : 'Pages: ' + safeId[0].toUpperCase() + safeId.slice(1), '', 1200);
-  await persistSettings(nextTheme !== prevTheme ? { pageTheme: safeId, theme: nextTheme } : { pageTheme: safeId });
+  pageChoice = normalizePageTheme(id);
+  if (syncThemeWithPage) readerTheme = pageChoice === 'adaptive' ? 'light' : pageChoice;
+  syncReaderColors();
+  toast(pageChoice === 'adaptive' ? 'Adaptive page colors enabled' : 'Pages: ' + pageChoice[0].toUpperCase() + pageChoice.slice(1), '', 1200);
+  await persistSettings({ pageTheme: pageChoice });
 }
 async function chooseSyncThemeWithPage(on) {
   syncThemeWithPage = !!on;
-  const curTheme = document.documentElement.dataset.theme || 'light';
-  const nextTheme = syncThemeWithPage && pageChoice !== 'adaptive' && THEMES.includes(pageChoice) ? pageChoice : curTheme;
-  if (nextTheme !== curTheme) {
-    applyTheme(nextTheme);
-    applyPageTheme(pageChoice, nextTheme);
-    current?.onTheme?.(nextTheme);
-  }
-  await persistSettings(nextTheme !== curTheme
-    ? { syncThemeWithPage, theme: nextTheme }
-    : { syncThemeWithPage });
+  if (syncThemeWithPage) readerTheme = pageChoice === 'adaptive' ? 'light' : pageChoice;
+  syncReaderColors();
+  await persistSettings({ syncThemeWithPage, pageTheme: pageChoice });
 }
 const fsMedia = matchMedia('(display-mode: fullscreen)');
 let lastNonFullState = 'normal';
@@ -173,6 +264,7 @@ function refreshNonFullWindowState() {
 function syncFullButton() {
   const btn = $('#btn-full');
   const full = isFullscreen();
+  document.body.classList.toggle('reader-fullscreen', full);
   if (!full) refreshNonFullWindowState();
   if (!btn) return;
   const label = full ? 'Exit full screen' : 'Full screen';
@@ -182,42 +274,32 @@ function syncFullButton() {
   btn.setAttribute('aria-pressed', String(full));
   btn.classList.remove('on');
 }
-function exitBrowserFullscreen() {
-  try {
-    chrome.windows?.getCurrent?.((win) => {
-      if (chrome.runtime?.lastError || !win?.id) return;
-      chrome.windows.update(win.id, { state: lastNonFullState || 'normal' }, () => {
-        void chrome.runtime?.lastError;
-        setTimeout(syncFullButton, 60);
-      });
-    });
-  } catch { /* ignore */ }
-}
+let changingFullscreen = false;
 async function toggleFullscreen() {
-  const domFs = document.fullscreenElement || document.webkitFullscreenElement;
-  if (domFs) {
-    try {
-      if (document.exitFullscreen) await document.exitFullscreen();
-      else if (document.webkitExitFullscreen) await document.webkitExitFullscreen();
-    } catch { /* ignore */ }
-    setTimeout(() => {
-      if (fsMedia.matches) exitBrowserFullscreen();
-      syncFullButton();
-    }, 40);
-    syncFullButton();
-    return;
-  }
-  if (fsMedia.matches) {
-    exitBrowserFullscreen();
-    return;
-  }
+  if (changingFullscreen) return;
+  changingFullscreen = true;
   try {
-    const req = document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }) ||
-      document.documentElement.requestFullscreen?.() ||
-      document.documentElement.webkitRequestFullscreen?.();
-    if (req && typeof req.then === 'function') await req;
-  } catch { /* ignore */ }
-  finally {
+    if (document.fullscreenElement) {
+      await document.exitFullscreen();
+    } else if (fsMedia.matches) {
+      const win = await chrome.windows.getCurrent();
+      await chrome.windows.update(win.id, { state: lastNonFullState });
+    } else {
+      // Request directly during the click, including inside the local-file iframe.
+      try {
+        await document.documentElement.requestFullscreen();
+      } catch {
+        const win = await chrome.windows.getCurrent();
+        if (win.state === 'normal' || win.state === 'maximized') lastNonFullState = win.state;
+        await chrome.windows.update(win.id, {
+          state: win.state === 'fullscreen' ? lastNonFullState : 'fullscreen',
+        });
+      }
+    }
+  } catch (error) {
+    toast('Could not change fullscreen: ' + error.message, 'err');
+  } finally {
+    changingFullscreen = false;
     syncFullButton();
   }
 }
@@ -236,14 +318,22 @@ window.InkChrome = {
   isFull: isFullscreen,
   syncFull: syncFullButton,
   toggleFull: toggleFullscreen,
+  getAutoHide: (fmt = activeDocFormat) => getAutoHideForFormat(chromeAutoHideMap, fmt),
+  setAutoHide: (part, on, fmt = activeDocFormat) => setAutoHidePart(fmt, part, on),
+  autoHideMenuItems: (fmt = activeDocFormat) => buildAutoHideMenuItems(fmt),
+  syncAutoHide: () => applyAutoHide(activeDocFormat),
 };
 chrome.storage.onChanged.addListener((ch, area) => {
   if (area !== 'local' || !ch.settings?.newValue || pendingSettingsWrites > 0) return;
-  const next = ch.settings.newValue;
+  const next = linkedSettings(ch.settings.newValue);
   syncThemeWithPage = !!next.syncThemeWithPage;
-  const theme = normalizeTheme(next.theme);
-  if (document.documentElement.dataset.theme !== theme) { applyTheme(theme); current?.onTheme?.(theme); }
-  applyPageTheme(normalizePageTheme(next.pageTheme), theme);
+  if (next.chromeAutoHide && typeof next.chromeAutoHide === 'object') {
+    chromeAutoHideMap = { ...next.chromeAutoHide };
+    applyAutoHide(activeDocFormat);
+  }
+  readerTheme = normalizeTheme(next.theme);
+  pageChoice = normalizePageTheme(next.pageTheme);
+  syncReaderColors();
 });
 $('#btn-theme').onclick = async () => {
   const s = await getSettings();
@@ -254,7 +344,7 @@ $('#btn-chrome').onclick = async (e) => {
   rememberLinksInSheet(!!(await getSettings()).openLinksInSheet);
   const showFullInMenu = $('#btn-full')?.hidden !== false;
   const fs = isFullscreen();
-  const hidePageColors = Boolean(current?.hideChromePageColors);
+  const hidePageColors = !activeDocFormat || !current || current.hideChromePageColors;
   showMenu(r.left, r.bottom + 6, [
     ...(hidePageColors ? [] : [
       { heading: 'Page colors' },
@@ -273,6 +363,7 @@ $('#btn-chrome').onclick = async (e) => {
     { heading: 'View' },
     ...(showFullInMenu ? [{ icon: fs ? 'full-exit' : 'full', label: fs ? 'Exit full screen' : 'Full screen', run: () => window.InkChrome.toggleFull() }] : []),
     hyperlinkMenuItem(),
+    ...buildAutoHideMenuItems(activeDocFormat),
     ...(current?.extraChromeMenuItems?.() || []),
     '-',
     { icon: 'settings', label: 'Settings', run: () => openSettingsPanel() },
@@ -303,6 +394,7 @@ function detect(name, bytes) {
 /* ---------------- open flow ---------------- */
 function confirmLeave() {
   if (!current?.isDirty?.()) return Promise.resolve(true);
+  loading(false);
   return new Promise((resolve) => {
     let leave = false;
     modal({
@@ -317,10 +409,11 @@ function confirmLeave() {
   });
 }
 
-async function openBuffer(buf, name, { source, libId, handle, dirHandle, initialMode, assetBaseUrl, displayPath = '', historyMode = 'push' } = {}) {
+async function openBuffer(buf, name, { source, libId, handle, dirHandle, initialMode, assetBaseUrl, lastModified, displayPath = '', historyMode = 'push' } = {}) {
   if (!(await confirmLeave())) return;
-  loading(true, 'Opening ' + name + '…');
+  loading(true, 'Opening file…', { filename: name });
   try {
+    if (typeof buf.arrayBuffer === 'function') buf = await buf.arrayBuffer();
     hideMenu(); TTS.stop();
     await current?.discard?.();
     await closeCurrent();
@@ -352,8 +445,9 @@ async function openBuffer(buf, name, { source, libId, handle, dirHandle, initial
       catch { return val; }
     };
     const normSrc = normalizeSourceUrl(source || '');
-    const putMeta = { id, name, format: fmt, size: buf.byteLength, source: normSrc, ...(displayPath ? { displayPath } : {}) };
-    const meta = await Library.put(putMeta, new Blob([buf]), activeHandle);
+    const putMeta = { id, name, format: fmt, size: buf.byteLength, source: normSrc, ...(displayPath ? { displayPath } : {}), ...(lastModified ? { lastModified } : {}) };
+    const documentBlob = new Blob([buf]);
+    const meta = await Library.put(putMeta, documentBlob, activeHandle);
     const docTitle = meta.title || name;
     try {
       localStorage.setItem('kodabra:fmt:' + id, fmt);
@@ -366,16 +460,22 @@ async function openBuffer(buf, name, { source, libId, handle, dirHandle, initial
     }
     $('#home').hidden = true; ui.view.hidden = false;
     document.body.classList.remove('at-home');
+    activeDocFormat = fmt;
+    syncBrowserColor();
+    applyAutoHide(fmt);
     const urlChanged = !hostedPdf ? syncHistoryUrl(buildDocUrl(id, activeSource, activeDisplayPath), { kodabraId: id }, historyMode) : false;
-    paintTitle(docTitle, fmt, activeSource, { forceTitleUpdate: urlChanged || historyMode === 'none' });
+    paintTitle(docTitle, fmt, { filename: name, forceTitleUpdate: urlChanged || historyMode === 'none', resetSubtitle: true });
     const ctx = {
       buf, bytes, name, id, meta, ui, format: fmt, initialMode, dirHandle: activeDirHandle, fileHandle: activeHandle,
       assetBaseUrl: assetBaseUrl || '',
+      downloadButton: isWebDocument(activeSource) ? ib('download', 'Download a copy',
+        () => downloadBlob(documentBlob, name), { 'aria-label': 'Download a copy' }) : null,
       setTitle: (t, author) => {
         try { localStorage.setItem('kodabra:title:' + id, t); } catch {}
-        paintTitle(t, fmt, activeSource);
+        paintTitle(t, fmt, { filename: name });
         Library.update(id, { title: t, author });
       },
+      setSubtitle: (sub) => paintSubtitle(sub),
       setCover: async (blobOrUrl) => {
         try {
           const url = typeof blobOrUrl === 'string' ? blobOrUrl : await readAsDataURL(blobOrUrl);
@@ -411,7 +511,7 @@ async function openBuffer(buf, name, { source, libId, handle, dirHandle, initial
     current = await mod.open(ctx);
     const fullBtn = $('#btn-full');
     if (fullBtn) { fullBtn.hidden = false; syncFullButton(); }
-    if (hostedPdf && (libId || !source || source !== initialFile)) {
+    if (hostedPdf && (!source || source !== initialFile || (libId && libId !== initialId))) {
       await leavePdfHost(id);
       return;
     }
@@ -432,15 +532,19 @@ async function openBuffer(buf, name, { source, libId, handle, dirHandle, initial
 async function closeCurrent() {
   try { await current?.destroy?.(); } catch (e) { console.warn(e); }
   current = null;
+  activeDocFormat = '';
+  syncBrowserColor();
+  applyAutoHide('');
   for (const k of ['center', 'right', 'sidebarContent', 'status', 'propbar', 'view']) { ui[k].innerHTML = ''; }
   ui.propbar.hidden = true; ui.status.hidden = true;
+  paintSubtitle('');
   const sbBtn = $('#btn-sidebar'); if (sbBtn) sbBtn.hidden = false;
   const fullBtn = $('#btn-full'); if (fullBtn) fullBtn.hidden = true;
   ui.view.className = ''; ui.view.removeAttribute('style');
 }
 
 async function openFile(file, handle = null) {
-  if (file) return openBuffer(await file.arrayBuffer(), file.name, { handle });
+  if (file) return openBuffer(file, file.name, { handle, lastModified: file.lastModified });
 }
 
 const ACCEPTED_EXTENSIONS = ['.pdf', '.epub', '.mobi', '.prc', '.azw', '.fb2', '.zip', '.txt', '.cbz', '.cbr', '.cb7', '.md', '.markdown', '.mdown', '.mkd', '.mkdn'];
@@ -469,7 +573,7 @@ async function openFromHandle(handle, m, { historyMode = 'push' } = {}) {
     if (perm !== 'granted') perm = await handle.requestPermission?.({ mode: 'read' });
     if (perm !== 'granted') return false;
     const file = await handle.getFile();
-    await openBuffer(await file.arrayBuffer(), file.name || m.name, { libId: m.id, source: m.source, displayPath: m.displayPath || '', handle, historyMode });
+    await openBuffer(file, file.name || m.name, { libId: m.id, source: m.source, displayPath: m.displayPath || '', handle, lastModified: file.lastModified, historyMode });
     return true;
   } catch {
     return false;
@@ -477,14 +581,25 @@ async function openFromHandle(handle, m, { historyMode = 'push' } = {}) {
 }
 
 async function openUrl(url, sourceOverride = '', { historyMode = 'push' } = {}) {
-  loading(true, 'Downloading…');
-  const isLocalHandoff = /^http:\/\/127\.0\.0\.1:\d+\/kodabra-(?:file|dir)\//i.test(url);
-  const fetchOpts = isLocalHandoff
+  const localHandoff = isLocalHandoff(url);
+  const web = !localHandoff && isWebDocument(sourceOverride || url);
+  let name = 'document';
+  try {
+    const path = new URL(sourceOverride || url).pathname.split('/').pop();
+    if (path) name = path;
+    name = decodeURIComponent(name);
+  } catch { /* Keep the available filename. */ }
+  loading(true, 'Opening in Kodabra Reader…', { filename: name });
+  if (!hostedPdf && await openInPlace({ source: sourceOverride || url })) {
+    loading(false);
+    return;
+  }
+  const fetchOpts = localHandoff
     ? { credentials: 'omit', cache: 'no-store' }
     : { credentials: 'include' };
   const fetchWithRetry = async () => {
     let lastErr;
-    const attempts = isLocalHandoff ? 3 : 1;
+    const attempts = localHandoff ? 3 : 1;
     for (let i = 0; i < attempts; i++) {
       try {
         return await fetch(url, fetchOpts);
@@ -493,7 +608,7 @@ async function openUrl(url, sourceOverride = '', { historyMode = 'push' } = {}) 
         if (i + 1 < attempts) await new Promise((r) => setTimeout(r, 120));
       }
     }
-    if (isLocalHandoff && /^file:/i.test(sourceOverride)) {
+    if (localHandoff && /^file:/i.test(sourceOverride)) {
       return await fetch(sourceOverride, { credentials: 'include' });
     }
     throw lastErr;
@@ -501,21 +616,24 @@ async function openUrl(url, sourceOverride = '', { historyMode = 'push' } = {}) 
   try {
     const res = await fetchWithRetry();
     if (!res.ok) throw new Error('HTTP ' + res.status);
-    const buf = await res.arrayBuffer();
-    let name = decodeURIComponent((new URL(url).pathname.split('/').pop() || 'document').split('?')[0]) || 'document';
     const cd = res.headers.get('content-disposition');
     const m = cd && /filename\*?=(?:UTF-8'')?"?([^";]+)/i.exec(cd);
-    if (m) name = decodeURIComponent(m[1]);
+    if (m) {
+      try { name = decodeURIComponent(m[1]); } catch { name = m[1]; }
+    }
     if (!/\.\w{2,5}$/.test(name) && /pdf/.test(res.headers.get('content-type') || '')) name += '.pdf';
-    const realSource = sourceOverride || res.headers.get('x-kodabra-file-url') || (isLocalHandoff ? '' : url);
+    const realSource = sourceOverride || res.headers.get('x-kodabra-file-url') || (localHandoff ? '' : url);
     const assetBaseUrl = res.headers.get('x-kodabra-dir-url') || '';
-    await openBuffer(buf, name, { source: realSource, assetBaseUrl, historyMode });
+    const lastModified = Date.parse(res.headers.get('last-modified'));
+    if (web) loading(true, 'Loading from web…', { filename: name, download: true });
+    const buf = web ? await readDocumentResponse(res, showDownloadProgress) : res;
+    await openBuffer(buf, name, { source: realSource, assetBaseUrl, lastModified, historyMode });
   } catch (e) {
     loading(false);
     const fileHint = (url.startsWith('file:') || /^file:/i.test(sourceOverride))
       ? ' For local files enable “Allow access to file URLs” in the extension’s details page.'
       : '';
-    toast('Could not download: ' + e.message + '.' + fileHint, 'err', 8000);
+    toast((web ? 'Could not load from the web: ' : 'Could not open file: ') + e.message + '.' + fileHint, 'err', 8000);
     showHome({ historyMode: 'replace' });
   }
 }
@@ -540,33 +658,27 @@ async function showHome({ historyMode = 'push' } = {}) {
   }
   ui.view.hidden = true; $('#home').hidden = false;
   document.body.classList.add('at-home');
+  activeDocFormat = '';
+  syncBrowserColor();
+  applyAutoHide('');
   toggleSidebar(false);
   const u = new URL(location.href); u.search = '';
   const urlChanged = syncHistoryUrl(u.pathname, { kodabraHome: true }, historyMode);
-  paintTitle('Kodabra Reader', '', '', { forceTitleUpdate: urlChanged || historyMode === 'none' });
+  paintTitle('Kodabra Reader', '', { forceTitleUpdate: urlChanged || historyMode === 'none', resetSubtitle: true });
   home.render();
 }
 const formatSize = (b) => !b ? '' : b > 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.ceil(b / 1024) + ' KB';
 
-/* PDFs and local TXT files with a real address reopen at that address so the address bar
-   shows the file path / URL (the reader is drawn over the page there), instead of chrome-extension://. */
-const placeableInPlace = (url, fmt) => {
-  if (!url) return false;
-  if (fmt === 'pdf') return /^(https?|file):\/\/.+\.pdf(\?|#|$)/i.test(url);
-  if (fmt === 'txt') return /^file:\/\/.+\.txt(\?|#|$)/i.test(url);
-  return false;
-};
-async function stillThere(url) {
-  if (!url.startsWith('file:')) return true; // web PDFs: let the page itself report any problem
-  try { const r = await fetch(url, { cache: 'no-store' }); r.body?.cancel(); return r.ok; }
-  catch { return false; }
-}
 async function openInPlace(m) {
-  if (!placeableInPlace(m.source, m.format)) return false;
-  if (!(await stillThere(m.source))) return false; // moved or deleted → use the saved copy
+  if (!canKeepLocalAddress(m.source)) return false;
   try {
-    const r = await chrome.runtime.sendMessage({ type: 'kodabra:openInPlace', url: m.source });
-    return !!r?.ok;
+    if (!(await chrome.extension.isAllowedFileSchemeAccess())) return false;
+    const response = await fetch(m.source, { cache: 'no-store' });
+    void response.body?.cancel().catch(() => {});
+    if (!response.ok) return false; // Keep the saved copy available when the source moves.
+    if (!(await confirmLeave())) return true;
+    const result = await chrome.runtime.sendMessage({ type: 'kodabra:openInPlace', url: m.source, id: m.id });
+    return !!result?.ok;
   } catch { return false; }
 }
 function openNewMarkdown() {
@@ -588,7 +700,7 @@ async function openDroppedEntry(dataTransfer) {
       }
       if (mdHandle) {
         const f = await mdHandle.getFile();
-        return await openBuffer(await f.arrayBuffer(), f.name, { handle: mdHandle, dirHandle: handle });
+        return await openBuffer(f, f.name, { handle: mdHandle, dirHandle: handle });
       }
       toast('No Markdown file found in dropped folder');
       return;
@@ -636,6 +748,11 @@ function toggleSidebar(force) {
   const finish = () => { current?.onResize?.(); if (open) current?.onSidebarShow?.(); };
   const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
   if (open) {
+    if (document.body.classList.contains('autohide-header')) {
+      clearTimeout(hideHeaderTimer);
+      hideHeaderTimer = 0;
+      document.body.classList.add('reveal-header');
+    }
     sb.hidden = false;
     sb.classList.add('collapsed');
     // Tell the reader how much room it is about to lose, so it can prepare before the slide starts.
@@ -648,11 +765,24 @@ function toggleSidebar(force) {
     if (sb.hidden) return;
     current?.onSidebarToggle?.(false, sb.offsetWidth);
     sb.classList.add('collapsed');
+    if (document.body.classList.contains('autohide-header') && !$('#topbar:hover') && !hideHeaderTimer) {
+      hideHeaderTimer = setTimeout(() => {
+        hideHeaderTimer = 0;
+        if (sidebarClosed() && !$('#topbar:hover')) document.body.classList.remove('reveal-header');
+      }, 260);
+    }
     if (reduce) { sb.hidden = true; finish(); return; }
     sbTimer = setTimeout(() => { sb.hidden = true; finish(); }, 280);
   }
 }
 $('#btn-sidebar').onclick = () => toggleSidebar();
+
+installSidebarSwipe(ui.sidebar);
+ui.view.addEventListener('dblclick', e => {
+  if (e.button !== 0 || sidebarClosed() || !e.target.closest('.pdf-scroll, .book-viewport, .md-read-pane, .md-textarea')) return;
+  if (e.target.closest('a, button, input, select, [role="button"], .md-col-resizer, .book-nav')) return;
+  toggleSidebar(false);
+}, { capture: true });
 $('#btn-home').onclick = () => showHome();
 $('#btn-full').onclick = () => window.InkChrome.toggleFull();
 $('#file-input').onchange = (e) => { openFile(e.target.files[0]); e.target.value = ''; };
@@ -713,15 +843,17 @@ addEventListener('error', (e) => {
   loading(false); console.error(e.error || e.message);
 }, true);
 addEventListener('unhandledrejection', (e) => { loading(false); console.error(e.reason); toast('Error: ' + (e.reason?.message || e.reason), 'err', 6000); });
-loading(false);
 async function openFromLocation(historyMode = 'none') {
   const q = new URLSearchParams(location.search);
   const id = q.get('id');
   const file = q.get('file');
   const src = q.get('src') || '';
   if (id) {
-    const m = await Library.meta(id); const blob = await Library.get(id);
-    if (m && blob) return openBuffer(await blob.arrayBuffer(), m.name, { libId: id, source: m.source, displayPath: m.displayPath || '', historyMode });
+    const m = await Library.meta(id);
+    const source = m?.source || src || file || '';
+    if (!hostedPdf && await openInPlace({ source, id: m?.id })) return;
+    const blob = await Library.get(id);
+    if (m && blob) return openBuffer(blob, m.name, { libId: id, source, displayPath: m.displayPath || '', historyMode });
     if (m) {
       const handle = await Library.getHandle(id);
       if (handle && await openFromHandle(handle, m, { historyMode })) return;
@@ -730,6 +862,7 @@ async function openFromLocation(historyMode = 'none') {
   }
   if (file) return openUrl(file, src, { historyMode });
   if (current || $('#home').hidden) return showHome({ historyMode: 'none' });
+  loading(false);
   home.render();
 }
 
@@ -756,12 +889,13 @@ window.addEventListener('popstate', async (e) => {
 (async () => {
   const s = await getSettings();
   syncThemeWithPage = !!s.syncThemeWithPage;
-  const initialTheme = normalizeTheme(s.theme);
-  applyTheme(initialTheme);
-  applyPageTheme(normalizePageTheme(s.pageTheme), initialTheme);
+  chromeAutoHideMap = s.chromeAutoHide && typeof s.chromeAutoHide === 'object' ? { ...s.chromeAutoHide } : {};
+  readerTheme = normalizeTheme(s.theme);
+  pageChoice = normalizePageTheme(s.pageTheme);
+  syncReaderColors();
   syncFullButton();
   syncSidebarButton(!sidebarClosed());
-  await TTS.init();
+  void TTS.init().catch(console.warn);
   speechSynthesis.getVoices();
   const q = new URLSearchParams(location.search);
   if (!hostedPdf && initialFile && !q.get('id')) {

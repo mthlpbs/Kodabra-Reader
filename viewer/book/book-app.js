@@ -1,5 +1,20 @@
+import { wheelZoom, easedZoom } from '../zoom/gesture.js';
+import { copyReaderArea } from '../pdf/pdf-image-copy.js';
+
+// A paragraph's element box also covers the whitespace after each line.
+// Check the glyphs on either side of the nearest caret before starting a drag.
+function overBookText(x, y) {
+  const range = document.caretRangeFromPoint(x, y);
+  const node = range?.startContainer;
+  if (node?.nodeType !== Node.TEXT_NODE || !node.parentElement?.closest('.bk-content')) return false;
+  const offset = range.startOffset;
+  range.setStart(node, Math.max(0, offset - 1));
+  range.setEnd(node, Math.min(node.length, offset + 1));
+  return [...range.getClientRects()].some(r => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom);
+}
 // Reflowable eBook reader (EPUB, MOBI, FB2, TXT)
-import { $, $$, h, icon, ib, esc, uid, clamp, toast, modal, prompt, showMenu, hideMenu, selectionMenu, placeAnchoredPop, HL_COLORS, TTS, kvGet, kvSet, downloadBlob, getSystemFonts, cachedSystemFonts, SYMBOL_FONT_RE, PAGE_THEMES, startLens, formatIconUrl, findBar, paintFindSteps, revealFindResult } from '../util.js';
+import { zoomControls, fontAccessButton, $, $$, h, icon, ib, esc, setSmoothText, attachHeaderHoverCard, uid, clamp, toast, prompt, showMenu, hideMenu, selectionMenu, placeAnchoredPop, HL_COLORS, TTS, kvGet, kvSet, downloadBlob, getSystemFonts, cachedSystemFonts, SYMBOL_FONT_RE, PAGE_THEMES, startLens, findBar, paintFindSteps, revealFindResult } from '../util.js';
+import { showDocumentProperties } from '../document-properties.js';
 import { parseEpub, parseMobi, parseFb2, parseTxt } from './parsers.js';
 import { ZoomController, ZOOM_PRESETS, isTinyPane, isSameZoom } from '../zoom/zoom-controller.js';
 import { computeColumnCount, computeLayoutPageSize, computePageGeometry, computePaneZoomFromSavedSize, DEFAULT_MAX_LINE_PT } from './page-geometry.js';
@@ -8,7 +23,7 @@ import { extractChapterBlocksFromDom, paginateBlocks, findPageForAnchor, Paginat
 import { LiveReflowGovernor } from './live-reflow.js';
 import { BookReferences, decorateChapterReferences } from './book-references.js';
 import { svgMenuItems, imgMenuItems, tableMenuItems, linkMenuItems } from './book-media.js';
-import { nestFlatToc, renderTocTree, expandTocAncestors } from '../toc-tree.js';
+import { nestFlatToc, renderTocTree, expandTocAncestors, estimateChapterStartPages, estimateBookPageStats, resolveBookHeaderCenter, bookPageToChapterOffset } from '../toc-tree.js';
 
 const GAP = 64;
 const SCROLL_MIN_ZOOM = 0.4, SCROLL_MAX_ZOOM = 4;
@@ -98,7 +113,7 @@ class BookReader {
   }
 
   get zoom() {
-    return this.s.mode === 'paged' ? (this.zoomCtrl?.target ?? 1) : this.scrollZoom;
+    return this.s.mode === 'paged' ? (this.zoomCtrl?.target ?? 1) : (this.scrollZoomMotion?.target ?? this.scrollZoom);
   }
 
   isFixedChapter(ch = this.ch) {
@@ -198,7 +213,7 @@ class BookReader {
   buildUI() {
     const { view, right, center } = this.ui;
     this.wrap = h('div', { class: 'book-wrap' });
-    this.head = h('div', { class: 'book-head' }, this.headL = h('span'), this.headR = h('span'));
+    this.head = h('div', { class: 'reader-head book-head' }, this.headL = h('span'), this.headR = h('span'));
     this.pane = h('div', { class: 'book-viewport', tabindex: -1 });
 
     // Paged double-buffered stage host
@@ -214,49 +229,72 @@ class BookReader {
     this.vp = this.scrollVp;
     this.content = this.scrollContent;
 
-    this.foot = h('div', { class: 'book-foot' }, this.footL = h('span'), this.footR = h('span'));
     this.flag = h('div', { class: 'bk-bookmark-flag', html: icon('bookmark'), hidden: true });
     this.prevNav = h('div', { class: 'book-nav prev', html: `<span>${icon('left')}</span>`, onclick: () => this.prev() });
     this.nextNav = h('div', { class: 'book-nav next', html: `<span>${icon('right')}</span>`, onclick: () => this.next() });
-    this.wrap.append(this.pubCss, this.head, this.pane, this.foot, this.flag, this.prevNav, this.nextNav);
+    this.wrap.append(this.pubCss, this.head, this.pane, this.flag, this.prevNav, this.nextNav);
     view.append(this.wrap);
 
-    center.append(h('div', { class: 'hint', style: 'font-weight:600' }, this.book.author || ''));
+    this.centerLbl = h('div', { class: 'tb-center-label hint', tabindex: 0, hidden: true });
+    center.append(this.centerLbl);
+    const initialCenter = resolveBookHeaderCenter({
+      toc: this.book.toc,
+      ch: this.ch,
+      chapterTitle: this.tocTitleFor(this.ch),
+      author: this.book.author,
+      chapterCount: this.book.chapters.length,
+    });
+    if (initialCenter.text) {
+      this.centerLbl.dataset.smoothVal = initialCenter.text;
+      this.centerLbl.textContent = initialCenter.text;
+      this.centerLbl.title = initialCenter.text;
+      this.centerLbl.hidden = false;
+    }
+    this.headerHoverCard = attachHeaderHoverCard(this.centerLbl, () => this.buildHeaderInfoNodes());
     this.bmBtn = ib('bookmark', 'Bookmark this page (B)', () => this.toggleBookmark());
     this.settingsBtn = h('button', { class: 'ib', title: 'Appearance', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', html: icon('text-size'), onclick: (e) => this.settingsPop(e) });
     this.layoutBtn = h('button', { class: 'ib', title: 'Page setup', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', html: icon('page-setup'), onclick: (e) => this.layoutPop(e) });
+    const downloadActions = this.ctx.downloadButton ? [this.ctx.downloadButton] : [];
     right.append(ib('search', 'Search in book (Ctrl+F)', () => this.toggleSearch()), ib('lens', 'Text recognition via Google Lens', () => startLens()), ib('speak', 'Read aloud from here', () => this.listen()), this.bmBtn,
-      this.settingsBtn, this.layoutBtn, h('span', { class: 'sep' }));
+      ...downloadActions, this.settingsBtn, this.layoutBtn, h('span', { class: 'sep' }));
     const fullBtn = $('#btn-full'); if (fullBtn) { fullBtn.hidden = false; window.InkChrome?.syncFull?.(); }
 
-    this.slider = h('input', { type: 'range', class: 'bk-progress', min: 0, max: 1000, value: 0, 'aria-label': 'Reading progress' });
-    this.slider.oninput = () => { this.pctLbl.textContent = (this.slider.value / 10).toFixed(1) + '%'; };
-    this.slider.onchange = () => this.goToFraction(this.slider.value / 1000);
-    this.pctLbl = h('span', { class: 'foot-pct' });
-    this.chLbl = h('span', { class: 'foot-ch' });
+    this.pageBtn = h('button', {
+      type: 'button',
+      class: 'cap-page-btn',
+      title: 'Click to jump to page',
+      onclick: () => this.openPageJump(),
+    }, '1 / 1');
+    this.pageJumpInput = h('input', {
+      type: 'text',
+      class: 'cap-page-jump',
+      inputmode: 'numeric',
+      'aria-label': 'Jump to page number',
+      hidden: true,
+    });
+    this.pageJumpInput.onkeydown = (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); this.commitPageJump(true); }
+      else if (e.key === 'Escape') { e.preventDefault(); this.commitPageJump(false); }
+    };
+    this.pageJumpInput.onblur = () => this.commitPageJump(false);
+    this.fitDivider = h('span', { class: 'foot-rule bk-fit-ctrl' });
+    this.fitWBtn = ib('fit-w', 'Fit width', () => this.chooseFit('width'), { class: 'ib bk-fit-ctrl' });
+    this.fitPBtn = ib('fit-p', 'Fit page', () => this.chooseFit('page'), { class: 'ib bk-fit-ctrl' });
 
-    this.zoomDivider = h('span', { class: 'foot-rule bk-zoom-divider' });
-    this.zoomBtn = h('button', { class: 'zoom-val', title: 'Zoom', onclick: (e) => this.zoomMenu(e) }, '100%');
-    this.fitWBtn = ib('fit-w', 'Fit width', () => this.chooseFit('width'));
-    this.fitPBtn = ib('fit-p', 'Fit page', () => this.chooseFit('page'));
-    this.zoomControls = h('div', { class: 'bk-zoom-group', role: 'group', 'aria-label': 'Zoom' },
-      ib('zoom-out', 'Zoom out (Ctrl+-)', () => this.stepZoom(-1)),
-      this.zoomBtn,
-      ib('zoom-in', 'Zoom in (Ctrl+=)', () => this.stepZoom(1)),
-      h('span', { class: 'foot-rule' }),
+    this.navCapsule = h('div', { class: 'reader-nav-capsule bk-capsule', role: 'region', 'aria-label': 'Page and fit controls' },
+      ib('left', 'Previous page', () => this.navStep(-1)),
+      h('div', { class: 'cap-page-wrap' }, this.pageBtn, this.pageJumpInput),
+      ib('right', 'Next page', () => this.navStep(1)),
+      this.fitDivider,
       this.fitWBtn,
       this.fitPBtn);
 
-    this.dock = h('div', { class: 'bk-dock', role: 'region', 'aria-label': 'Reading controls' },
-      ib('left', 'Previous chapter', () => this.goTo(this.ch - 1)),
-      this.chLbl,
-      this.slider,
-      this.pctLbl,
-      ib('right', 'Next chapter', () => this.goTo(this.ch + 1)),
-      this.zoomDivider,
-      this.zoomControls);
-
-    view.append(this.dock);
+    this.zoomGroup = zoomControls(() => this.zoom, value => {
+      if (this.s.mode === 'paged') this.setPagedZoom(value);
+      else this.scrollZoomTo(value);
+    });
+    this.navCapsule.append(this.zoomGroup);
+    view.append(this.navCapsule);
 
     this.buildSidebar();
     this.attachModeContainer();
@@ -280,9 +318,12 @@ class BookReader {
       if (this.s.mode === 'scroll') this.onScrollMode();
     }, { passive: true });
     this.pageResize = new ResizeObserver(() => {
+      if (this.sidebarMoving) return;
       if (this.s.mode === 'scroll') {
-        this.vpH = this.scrollVp.offsetHeight;
-        this.updatePageBounds();
+        if (Math.abs((this.scrollZoom || 1) - 1) >= 0.001) {
+          this.vpH = this.scrollVp.offsetHeight;
+          this.updatePageBounds();
+        }
       } else {
         this.schedulePagedResize();
       }
@@ -292,30 +333,52 @@ class BookReader {
     this.wrap.addEventListener('wheel', (e) => {
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
-        const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? this.wrap.clientHeight : 1;
-        const dy = e.deltaY * unit;
-        if (dy) {
-          const factor = this.s.mode === 'paged' ? clamp(Math.exp(-dy / 100), 0.75, 1.25) : Math.exp(-dy / 300);
-          this.pinchZoom(factor, { x: e.clientX, y: e.clientY });
-        }
+        if (!e.deltaY) return;
+        const { factor, continuous } = wheelZoom(e, this.wrap.clientHeight);
+        const point = { x: e.clientX, y: e.clientY };
+        if (continuous) this.pinchZoom(factor, point);
+        else if (this.s.mode === 'paged') this.zoomCtrl.setZoom(this.zoomCtrl.target * factor, point);
+        else this.scrollZoomTo((this.scrollZoomMotion?.target ?? this.scrollZoom) * factor, point);
         return;
       }
       clearTimeout(this.selBubbleTimer);
       this.selBubbleTimer = 0;
       window.InkLookup?.hideBubble?.();
-      hideMenu();
+      const menu = $('#ctx-menu');
+      if (menu && !menu.hidden) hideMenu();
       if (this.s.mode === 'scroll') this.finishScrollZoom();
       if (this.s.mode !== 'paged' || e.shiftKey) return;
       if (this.isFixedChapter() && (this.pane.scrollHeight > this.pane.clientHeight + 1 || this.pane.scrollWidth > this.pane.clientWidth + 1)) return;
       e.preventDefault();
-      if (this.wheelLock) return; this.wheelLock = true; setTimeout(() => (this.wheelLock = false), 280);
-      (e.deltaY || e.deltaX) > 0 ? this.next() : this.prev();
+      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (!delta) return;
+      const now = e.timeStamp;
+      if (now - this.lastWheelAt > 130 || Math.sign(delta) !== this.wheelDirection) {
+        this.wheelDistance = 0;
+        this.nextTurnAt = 0;
+      }
+      this.lastWheelAt = now;
+      this.wheelDirection = Math.sign(delta);
+      this.wheelDistance += Math.abs(delta) * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? this.pane.clientHeight : 1);
+      if (this.wheelDistance < 36 || now < this.nextTurnAt || this.turnPending) return;
+      this.wheelDistance = 0;
+      this.nextTurnAt = now + 200;
+      delta > 0 ? this.next() : this.prev();
     }, { passive: false });
     let sx = null;
     this.wrap.addEventListener('pointerdown', (e) => {
       clearTimeout(this.selBubbleTimer);
       this.selBubbleTimer = 0;
       if (this.s.mode === 'scroll') this.finishScrollZoom();
+      if (e.button === 0 && e.pointerType === 'mouse' && !e.defaultPrevented &&
+          !e.shiftKey && !e.ctrlKey && !e.metaKey &&
+          !e.target.closest('input, textarea, select, button, a, .book-nav, [contenteditable=true], [role=button]') &&
+          (e.altKey || !overBookText(e.clientX, e.clientY))) {
+        e.preventDefault();
+        getSelection()?.removeAllRanges();
+        copyReaderArea(null, e);
+        return;
+      }
       if (e.button === 0 && !e.target.closest?.('input, textarea, select, button, a, [contenteditable=true]') && !this.content?.contains(e.target)) {
         this.pane.focus({ preventScroll: true });
       }
@@ -334,15 +397,16 @@ class BookReader {
     this.pane.innerHTML = '';
     if (this.s.mode === 'paged') {
       this.pane.append(this.stageHost);
-      this.zoomControls.hidden = false;
-      this.zoomDivider.hidden = false;
     } else {
       this.pane.append(this.scrollBounds);
       this.vp = this.scrollVp;
       this.content = this.scrollContent;
-      this.zoomControls.hidden = true;
-      this.zoomDivider.hidden = true;
     }
+    const hideFit = this.s.mode !== 'paged';
+    if (this.fitDivider) this.fitDivider.hidden = hideFit;
+    if (this.fitWBtn) this.fitWBtn.hidden = hideFit;
+    if (this.fitPBtn) this.fitPBtn.hidden = hideFit;
+    this.popZoomSync?.();
   }
 
   key(e) {
@@ -378,11 +442,45 @@ class BookReader {
   }
 
   /* ============ zoom (paged & scroll) ============ */
+  navStep(dir) {
+    if (this.s.mode === 'paged') {
+      if (dir < 0) this.prev();
+      else this.next();
+    } else if (this.pane) {
+      const dist = Math.max(120, Math.round(this.pane.clientHeight * 0.85));
+      this.pane.scrollBy({ top: dir * dist, behavior: 'smooth' });
+    }
+  }
+  openPageJump() {
+    if (!this.pageJumpInput || !this.pageBtn) return;
+    const stats = this.lastMoveInfo?.stats || estimateBookPageStats(this.lens, this.ch, {
+      mode: this.s.mode, page: this.page, pageCount: this.pageCount, cols: this.cols || 1,
+    });
+    this.pageBtn.hidden = true;
+    this.pageJumpInput.hidden = false;
+    this.pageJumpInput.value = String(stats.currentPage || 1);
+    this.pageJumpInput.focus();
+    this.pageJumpInput.select();
+  }
+  commitPageJump(apply) {
+    if (!this.pageJumpInput || !this.pageBtn || this.pageJumpInput.hidden) return;
+    const raw = parseInt(this.pageJumpInput.value, 10);
+    this.pageJumpInput.hidden = true;
+    this.pageBtn.hidden = false;
+    if (apply && Number.isFinite(raw)) {
+      const target = bookPageToChapterOffset(this.lens, raw);
+      this.goTo(target.ch, { off: target.off });
+    }
+  }
   syncZoomUi(snap) {
-    if (!this.zoomBtn) return;
-    this.zoomBtn.textContent = snap.displayPercent;
-    this.fitWBtn?.classList.toggle('on', snap.fitMode === 'width');
-    this.fitPBtn?.classList.toggle('on', snap.fitMode === 'page');
+    this.zoomGroup?.refresh();
+    const s = snap || this.zoomCtrl?.snapshot();
+    if (s) {
+      this.fitWBtn?.classList.toggle('on', s.fitMode === 'width');
+      this.fitPBtn?.classList.toggle('on', s.fitMode === 'page');
+    }
+    this.popZoomSync?.(s);
+    this.renderBookInfoPop();
   }
 
   stepZoom(direction) {
@@ -415,19 +513,35 @@ class BookReader {
 
   zoomMenu(e) {
     const r = e.currentTarget.getBoundingClientRect();
-    const snap = this.zoomCtrl.snapshot();
-    const items = [
-      { icon: 'fit-w', label: 'Fit width', active: snap.fitMode === 'width', run: () => this.chooseFit('width') },
-      { icon: 'fit-p', label: 'Fit page', active: snap.fitMode === 'page', run: () => this.chooseFit('page') },
-      '-',
-      ...ZOOM_PRESETS.map((z) => ({
-        icon: 'search',
-        label: Math.round(z * 100) + '%',
-        active: snap.fitMode === 'none' && isSameZoom(snap.target, z),
-        run: () => this.setPagedZoom(z),
-      })),
-    ];
-    const menu = showMenu(r.left, r.top - 320, items);
+    let items;
+    if (this.s.mode === 'scroll') {
+      const target = this.scrollZoomMotion?.target ?? this.scrollZoom ?? 1;
+      items = [
+        { icon: 'fit-p', label: 'Reset (100%)', on: Math.abs(target - 1) < 0.01, run: () => this.scrollZoomTo(1) },
+        '-',
+        ...[0.5, 0.75, 0.9, 1, 1.25, 1.5, 1.75, 2].map((z) => ({
+          icon: 'search',
+          label: Math.round(z * 100) + '%',
+          on: Math.abs(target - z) < 0.01,
+          run: () => this.scrollZoomTo(z),
+        })),
+      ];
+    } else {
+      const snap = this.zoomCtrl.snapshot();
+      items = [
+        { icon: 'fit-w', label: 'Fit width', on: snap.fitMode === 'width', run: () => this.chooseFit('width') },
+        { icon: 'fit-p', label: 'Fit page', on: snap.fitMode === 'page', run: () => this.chooseFit('page') },
+        '-',
+        ...ZOOM_PRESETS.map((z) => ({
+          icon: 'search',
+          label: Math.round(z * 100) + '%',
+          on: snap.fitMode === 'none' && isSameZoom(snap.target, z),
+          run: () => this.setPagedZoom(z),
+        })),
+      ];
+    }
+    const openDown = r.top < window.innerHeight * 0.5;
+    const menu = showMenu(r.left, openDown ? r.bottom + 6 : r.top - 320, items);
     menu?.classList.add('bk-zoom-menu');
   }
 
@@ -438,6 +552,7 @@ class BookReader {
 
     if (!this.liveGesture) {
       // New gesture: cancel in-flight async layouts so they can't swap in mid-zoom.
+      this.pageMotion?.cancel();
       this.liveGesture = true;
       this._commitSeq = (this._commitSeq || 0) + 1;
       this.paginationSession?.cancelPendingResize();
@@ -445,9 +560,13 @@ class BookReader {
       this.lastLiveFrameAt = 0;
       this.liveGovernor.start(this.ch);
     }
-    // One layout per frame, always at the newest zoom value.
+    // The controller already ticks eased zoom on animation frames. Only raw
+    // pinch events need a separate frame to coalesce multiple inputs.
     this.pendingPreviewSnap = snap;
-    if (!this.previewRaf) {
+    if (snap.phase !== 'pinching') {
+      cancelAnimationFrame(this.previewRaf);
+      this.liveZoomFrame();
+    } else if (!this.previewRaf) {
       this.previewRaf = requestAnimationFrame(() => this.liveZoomFrame());
     }
   }
@@ -463,24 +582,23 @@ class BookReader {
       this.scaleFixedStage(snap.current);
       return;
     }
-    if (!this.liveGovernor.canReflow(snap.current) || !this.geomState) {
-      this.lastLiveFrameAt = 0;
+    // Expensive chapters still reflow during the gesture, with transform previews
+    // between layouts. Never lock a chapter into preview-only zoom.
+    const t0 = performance.now();
+    const limited = !this.liveGovernor.canReflow(snap.current);
+    if (snap.current === this.renderedStageZoom && !this.zoomStageRect) return;
+    if (!this.geomState || (limited && this.lastLiveFrameAt && t0 - this.lastLiveFrameAt < 48 && snap.phase !== 'settling')) {
       this.paintZoomPreview(snap);
       return;
     }
-    const t0 = performance.now();
-    const frameMs = this.lastLiveFrameAt ? (t0 - this.lastLiveFrameAt) : 0;
+    const frameMs = !limited && this.lastLiveFrameAt ? (t0 - this.lastLiveFrameAt) : 0;
     const ok = this.reflowInPlace(snap.current);
     const now = performance.now();
     const layoutMs = now - t0;
-    this.lastLiveFrameAt = now;
+    this.lastLiveFrameAt = t0;
     if (!ok) return;
-    if (!this.liveGovernor.record(snap.current, { layoutMs, frameMs })) {
-      // Too slow at this low zoom: stretch the current layout for low-zoom frames
-      // and resume live reflow automatically when zooming back into faster range.
-      this.zoomStageRect = null;
-    }
-    this.afterMove({ preserveAnchor: true });
+    this.zoomStageRect = null;
+    this.liveGovernor.record(snap.current, { layoutMs, frameMs });
   }
 
   /**
@@ -524,7 +642,7 @@ class BookReader {
     this.renderedStageZoom = zoom;
   }
 
-  /** Stretched fallback preview, used only for chapters too heavy to reflow every frame. */
+  /** Transform preview for continuous gestures and expensive chapters. */
   paintZoomPreview(snap) {
     if (!snap || this.s.mode !== 'paged' || !this.activeSurface || !this.activeStage) return;
     if (!this.zoomStageRect) this.zoomStageRect = this.activeStage.getBoundingClientRect();
@@ -570,10 +688,8 @@ class BookReader {
       const alreadyAtTarget = !this.activeSurface.classList.contains('is-zooming')
         && Math.abs((this.renderedStageZoom || 1) - snap.rendered) < 1e-6
         && this.activeSurface.style.transform === expectedTransform;
-      if (!alreadyAtTarget) {
-        this.reflowInPlace(snap.rendered);
-        this.afterMove({ preserveAnchor: true });
-      }
+      if (!alreadyAtTarget) this.reflowInPlace(snap.rendered);
+      this.afterMove({ preserveAnchor: true });
       return;
     }
     await this.commitPagedLayout(this.readingAnchor, snap.rendered);
@@ -649,17 +765,19 @@ class BookReader {
     const base = this.scrollZoomMotion?.target ?? this.scrollZoom;
     const target = clamp(base * factor, SCROLL_MIN_ZOOM, SCROLL_MAX_ZOOM);
     if (target === base) return;
-    const anchor = this.scrollZoomMotion?.pinch ? this.scrollZoomMotion.anchor : this.captureScrollZoomAnchor(point);
+    const previous = this.scrollZoomMotion?.anchor;
+    const anchor = previous && Math.hypot(previous.x - point.x, previous.y - point.y) <= 4
+      ? previous : this.captureScrollZoomAnchor(point);
     this.scrollZoomMotion = { pinch: true, target, anchor };
     if (!this.scrollZoomRaf) this.scrollZoomRaf = requestAnimationFrame(this.animateScrollZoom);
     clearTimeout(this.scrollPinchTimer);
     this.scrollPinchTimer = setTimeout(() => this.finishScrollZoom(), 160);
   }
 
-  scrollZoomTo(target) {
+  scrollZoomTo(target, point) {
     target = clamp(target, SCROLL_MIN_ZOOM, SCROLL_MAX_ZOOM);
     if (Math.abs(target - (this.scrollZoomMotion?.target ?? this.scrollZoom)) < 0.001) return;
-    const anchor = this.captureScrollZoomAnchor();
+    const anchor = this.captureScrollZoomAnchor(point);
     clearTimeout(this.scrollPinchTimer);
     cancelAnimationFrame(this.scrollZoomRaf);
     this.scrollZoomRaf = 0;
@@ -682,7 +800,7 @@ class BookReader {
     }
     const progress = clamp((now - motion.start) / 150, 0, 1);
     if (progress === 1) { this.finishScrollZoom(); return; }
-    const scale = motion.from * (motion.target / motion.from) ** (1 - (1 - progress) ** 3);
+    const scale = easedZoom(motion.from, motion.target, progress);
     this.setScrollZoom(scale, motion.anchor);
     this.scrollZoomRaf = requestAnimationFrame(this.animateScrollZoom);
   };
@@ -703,24 +821,37 @@ class BookReader {
     this.scrollZoomRaf = 0;
     this.scrollZoomMotion = null;
     this.setScrollZoom(motion.target, motion.anchor);
+    this.zoomGroup?.refresh();
     if (this.s.mode === 'scroll') this.onScrollMode();
   }
 
   setScrollZoom(scale, anchor) {
     if (scale === this.scrollZoom || !this.wrap.isConnected || this.s.mode !== 'scroll') return;
     this.scrollZoom = scale;
+    this.zoomGroup?.refresh();
     this.updatePageBounds();
     const bounds = this.scrollBounds.getBoundingClientRect();
     this.pane.scrollLeft += bounds.left + anchor.pageX * scale - anchor.x;
     this.pane.scrollTop += bounds.top + anchor.pageY * scale - anchor.y;
+    this.popZoomSync?.();
+    this.renderBookInfoPop();
   }
 
   updatePageBounds() {
     if (this.s.mode !== 'scroll') return;
     const scale = this.scrollZoom;
+    if (Math.abs(scale - 1) < 0.001) {
+      this.scrollBounds.classList.remove('is-scaled');
+      this.scrollBounds.style.width = '';
+      this.scrollBounds.style.height = '';
+      this.scrollVp.style.transform = '';
+      return;
+    }
+    this.vpH = this.scrollVp.offsetHeight;
+    this.scrollBounds.classList.add('is-scaled');
     this.scrollBounds.style.width = this.vpW * scale + 'px';
     this.scrollBounds.style.height = this.vpH * scale + 'px';
-    this.scrollVp.style.transform = scale === 1 ? '' : 'scale(' + scale + ')';
+    this.scrollVp.style.transform = 'scale(' + scale + ')';
   }
 
   applyContentVars(targetEl, vhPx) {
@@ -748,9 +879,13 @@ class BookReader {
     this.pane.classList.toggle('paged', s.mode === 'paged');
     this.pane.classList.toggle('fixed-layout', s.mode === 'paged' && this.isFixedChapter());
     this.prevNav.hidden = this.nextNav.hidden = s.mode !== 'paged';
-    this.head.hidden = this.foot.hidden = s.mode === 'scroll';
-    this.zoomControls.hidden = s.mode !== 'paged';
-    this.zoomDivider.hidden = s.mode !== 'paged';
+    this.head.hidden = false;
+    const hideFit = s.mode !== 'paged';
+    if (this.fitDivider) this.fitDivider.hidden = hideFit;
+    if (this.fitWBtn) this.fitWBtn.hidden = hideFit;
+    if (this.fitPBtn) this.fitPBtn.hidden = hideFit;
+    this.syncZoomUi();
+    this.popZoomSync?.();
     if (relayout) this.relayout(true);
   }
 
@@ -1103,7 +1238,13 @@ class BookReader {
     if (this.scrollContent.dataset.all === '1') { this.placeViewport(); return; }
     this.scrollContent.innerHTML = '';
     const frag = document.createDocumentFragment();
-    this.book.chapters.forEach((_, i) => frag.append(this.makeChapter(i), h('hr', { style: 'margin:3em auto;width:30%;border:0;border-top:1px solid var(--line)' })));
+    const chEls = [];
+    this.book.chapters.forEach((_, i) => {
+      const el = this.makeChapter(i);
+      chEls.push(el);
+      frag.append(el, h('hr', { style: 'margin:3em auto;width:30%;border:0;border-top:1px solid var(--line)' }));
+    });
+    this.scrollChapters = chEls;
     this.scrollContent.append(frag); this.scrollContent.dataset.all = '1';
     this.pubCss.textContent = [...new Set(this.book.chapters.map((c) => c.css || ''))].join('\n');
     this.placeViewport();
@@ -1178,7 +1319,29 @@ class BookReader {
     if (!preserveAnchor) {
       this.readingAnchor = this.captureReadingAnchor();
     }
-    this.afterMove({ preserveAnchor });
+    this.afterMove({ preserveAnchor: true });
+  }
+  async turnPage(direction) {
+    if (this.turnPending) return;
+    this.pageMotion?.cancel();
+    this.zoomCtrl?.flushSettle();
+    const page = this.page + direction * (this.isFixedChapter() ? 1 : this.cols || 1);
+    if (page >= 0 && page < this.pageCount) {
+      this.showPage(page);
+    } else {
+      const ch = this.ch + direction;
+      if (ch < 0 || ch >= this.book.chapters.length) return;
+      this.turnPending = true;
+      try { await this.goTo(ch, { page: direction > 0 ? 0 : 'last' }); }
+      finally { this.turnPending = false; }
+      if (this.ch !== ch || !this.wrap.isConnected) return;
+    }
+    if (!this.reducedMotionQuery?.matches && this.s.mode === 'paged') {
+      this.pageMotion = this.activeStage?.animate([
+        { translate: direction * 26 + 'px 0', opacity: .72 },
+        { translate: '0 0', opacity: 1 },
+      ], { duration: 185, easing: 'cubic-bezier(.2,.75,.25,1)' });
+    }
   }
   next() {
     if (this.s.mode === 'scroll') {
@@ -1186,10 +1349,7 @@ class BookReader {
       this.pane.scrollBy({ top: this.pane.clientHeight * 0.9, behavior: 'smooth' });
       return;
     }
-    this.zoomCtrl?.flushSettle();
-    const stepPages = this.isFixedChapter() ? 1 : (this.cols || 1);
-    if (this.page + stepPages < this.pageCount) this.showPage(this.page + stepPages);
-    else if (this.ch < this.book.chapters.length - 1) this.goTo(this.ch + 1, { page: 0 });
+    return this.turnPage(1);
   }
   prev() {
     if (this.s.mode === 'scroll') {
@@ -1197,10 +1357,7 @@ class BookReader {
       this.pane.scrollBy({ top: -this.pane.clientHeight * 0.9, behavior: 'smooth' });
       return;
     }
-    this.zoomCtrl?.flushSettle();
-    const stepPages = this.isFixedChapter() ? 1 : (this.cols || 1);
-    if (this.page - stepPages >= 0) this.showPage(this.page - stepPages);
-    else if (this.ch > 0) this.goTo(this.ch - 1, { page: 'last' });
+    return this.turnPage(-1);
   }
   goToFraction(f) {
     const target = f * this.total;
@@ -1288,12 +1445,31 @@ class BookReader {
     this.sraf = requestAnimationFrame(() => {
       if (this.scrollZoomMotion) return;
       const top = this.pane.getBoundingClientRect().top + 60;
-      for (const el of this.scrollContent.children) {
-        if (!el.classList?.contains('bk-ch')) continue;
-        const b = el.getBoundingClientRect();
-        if (b.bottom > top) { this.ch = +el.dataset.ch; break; }
+      const list = this.scrollChapters;
+      if (list?.length) {
+        let lo = 0, hi = list.length - 1, found = 0;
+        while (lo <= hi) {
+          const mid = (lo + hi) >> 1;
+          const b = list[mid].getBoundingClientRect();
+          if (b.bottom > top) { found = mid; hi = mid - 1; }
+          else lo = mid + 1;
+        }
+        this.ch = found;
+        const chEl = list[found];
+        const cr = chEl.getBoundingClientRect();
+        const fracInCh = cr.height > 1 ? clamp((top - cr.top) / cr.height, 0, 1) : 0;
+        const estOff = Math.floor(fracInCh * (this.lens[found] || 0));
+        const stats = estimateBookPageStats(this.lens, found, { mode: 'scroll', off: estOff });
+        if (this.pageBtn) this.pageBtn.textContent = `${stats.currentPage} / ${stats.totalPages}`;
+        const chTitle = this.tocTitleFor(found);
+        const centerState = resolveBookHeaderCenter({
+          toc: this.book.toc, ch: found, chapterTitle: chTitle, author: this.book.author, chapterCount: this.book.chapters.length,
+        });
+        if (this.centerLbl) setSmoothText(this.centerLbl, centerState.text);
+        setSmoothText(this.headR, centerState.kind === 'chapter' ? centerState.text : (chTitle || ''));
       }
-      this.afterMove();
+      clearTimeout(this.scrollSettleTimer);
+      this.scrollSettleTimer = setTimeout(() => { this.scrollSettleTimer = 0; this.afterMove(); }, 180);
     });
   }
   afterMove({ preserveAnchor = false } = {}) {
@@ -1304,21 +1480,33 @@ class BookReader {
       this.data.pos = pos;
       this.save();
       const frac = (this.cum[pos.ch] + (pos.off || 0)) / this.total;
-      this.slider.value = Math.round(frac * 1000); this.pctLbl.textContent = (frac * 100).toFixed(1) + '%';
       this.ctx.saveProgress(frac);
       const chTitle = this.tocTitleFor(pos.ch);
-      this.chLbl.textContent = chTitle; this.chLbl.title = chTitle;
-      this.headL.textContent = this.book.title || ''; this.headR.textContent = chTitle;
+      const left = Math.max(0, this.total - this.cum[pos.ch] - (pos.off || 0));
+      const mins = Math.round(left / 5.5 / 230);
+      const timeLeftLabel = mins > 0 ? `${mins >= 60 ? Math.floor(mins / 60) + ' h ' : ''}${mins % 60} min left in book` : 'Finished soon';
+      const cols = this.isFixedChapter() ? 1 : (this.cols || 1);
+      let pageLabel = 'Continuous scroll';
       if (this.s.mode === 'paged') {
-        const left = Math.max(0, this.total - this.cum[pos.ch] - (pos.off || 0));
-        const mins = Math.round(left / 5.5 / 230);
-        const cols = this.isFixedChapter() ? 1 : (this.cols || 1);
         const endPage = Math.min(this.page + cols, this.pageCount);
-        this.footL.textContent = cols === 2 && endPage > this.page + 1
+        pageLabel = cols === 2 && endPage > this.page + 1
           ? `Pages ${this.page + 1}-${endPage} of ${this.pageCount} in chapter`
           : `Page ${this.page + 1} of ${this.pageCount} in chapter`;
-        this.footR.textContent = mins > 0 ? `${mins >= 60 ? Math.floor(mins / 60) + ' h ' : ''}${mins % 60} min left in book` : 'Finished soon';
       }
+      const stats = estimateBookPageStats(this.lens, pos.ch, {
+        mode: this.s.mode,
+        page: this.page,
+        pageCount: this.pageCount,
+        cols,
+        off: pos.off || 0,
+      });
+      if (this.pageBtn) {
+        this.pageBtn.textContent = stats.currentEndPage > stats.currentPage
+          ? `${stats.currentPage}–${stats.currentEndPage} / ${stats.totalPages}`
+          : `${stats.currentPage} / ${stats.totalPages}`;
+      }
+      this.lastMoveInfo = { pos, frac, chTitle, pageLabel, timeLeftLabel, stats };
+      this.renderBookInfoPop();
       const bm = this.bookmarkHere();
       this.flag.hidden = !bm; this.bmBtn.classList.toggle('on', !!bm);
       this.syncSidebarChapter(pos.ch);
@@ -1329,6 +1517,48 @@ class BookReader {
         else if (tr.bottom > br.bottom - pad) this.sbBody.scrollTop += tr.bottom - (br.bottom - pad);
       }
     }, 60);
+  }
+  buildHeaderInfoNodes() {
+    if (!this.lastMoveInfo) return null;
+    const { pos, frac, chTitle, pageLabel, timeLeftLabel, stats } = this.lastMoveInfo;
+    const chLen = this.lens?.[pos.ch] || 0;
+    const chWords = Math.max(1, Math.round(chLen / 5.5));
+    const chMins = Math.max(1, Math.round(chWords / 230));
+    const totalCh = this.book?.chapters?.length || 1;
+    const zoomPct = this.s.mode === 'paged'
+      ? (this.zoomCtrl?.snapshot().displayPercent || '100%')
+      : Math.round((this.scrollZoom || 1) * 100) + '%';
+    const pageSummary = stats.currentEndPage > stats.currentPage
+      ? `Pages ${stats.currentPage}–${stats.currentEndPage} of ${stats.totalPages}`
+      : `Page ${stats.currentPage} of ${stats.totalPages}`;
+    const titleText = chTitle || this.book?.title || ('Chapter ' + (pos.ch + 1));
+    return [
+      h('div', { class: 'dock-info-title' }, titleText),
+      this.book?.author ? h('div', { class: 'dock-info-sub' }, this.book.author) : null,
+      h('div', { class: 'dock-info-row' }, h('span', {}, pageSummary), h('b', {}, `${(frac * 100).toFixed(1)}% read`)),
+      h('div', { class: 'dock-info-row' }, h('span', {}, pageLabel), h('b', {}, `Ch. ends p. ${stats.chapterEndPage}`)),
+      h('div', { class: 'dock-info-row' }, h('span', {}, timeLeftLabel), h('b', {}, `Ch ${pos.ch + 1}/${totalCh}`)),
+      h('div', { class: 'dock-info-row' }, h('span', {}, `~${chWords.toLocaleString()} words (~${chMins} min)`), h('b', {}, `Zoom ${zoomPct}`)),
+    ];
+  }
+  renderBookInfoPop() {
+    if (!this.lastMoveInfo) return;
+    const { pos, chTitle } = this.lastMoveInfo;
+    const centerState = resolveBookHeaderCenter({
+      toc: this.book.toc,
+      ch: pos.ch,
+      chapterTitle: chTitle,
+      author: this.book.author,
+      chapterCount: this.book.chapters.length,
+    });
+    if (this.centerLbl) {
+      setSmoothText(this.centerLbl, centerState.text);
+      if (centerState.text) this.centerLbl.title = centerState.text;
+      else this.centerLbl.removeAttribute('title');
+    }
+    this.headL.textContent = this.book?.title || this.ctx.name.replace(/\.[^.]+$/, '');
+    setSmoothText(this.headR, centerState.kind === 'chapter' ? centerState.text : (chTitle || ''));
+    this.headerHoverCard?.refresh();
   }
   syncSidebarChapter(ch) {
     if (this.sbTab !== 'toc') return;
@@ -1539,7 +1769,7 @@ class BookReader {
     if (!items.length) { if (this.ch < this.book.chapters.length - 1) { await this.goTo(this.ch + 1); return this.listen(undefined, startPaused); } return; }
     TTS.play(items, {
       label: this.tocTitleFor(this.ch),
-      startPaused, showOptions: true,
+      startPaused,
       onItem: (it) => {
         const el = it.el.isConnected ? it.el : (it.block != null ? this.content.querySelector(`[data-bk-block="${it.block}"]`) : null);
         if (!el) return;
@@ -1642,10 +1872,12 @@ class BookReader {
         this.book.cover ? h('img', { class: 'doc-meta-cover', src: this.book.cover, alt: '' }) : null,
         h('div', { class: 'doc-meta-text' }, h('div', { class: 'doc-meta-title' }, this.book.title || this.ctx.name), sub)));
       const seen = new Set();
+      const chPages = estimateChapterStartPages(this.lens);
       const nested = nestFlatToc(this.book.toc, (t) => t?.level || 0);
       B.append(renderTocTree(nested, {
         ariaLabel: 'Table of contents',
         getTitle: (n) => n.item.title,
+        getExtra: (n) => h('span', { class: 'pg' }, String(chPages[n.item.ch] ?? (n.item.ch + 1))),
         getAttrs: (n) => {
           const t = n.item;
           const first = !seen.has(t.ch);
@@ -1712,6 +1944,7 @@ class BookReader {
   closeSettingsPop({ restoreFocus = false } = {}) {
     this.settingsPopEl?.remove();
     this.settingsPopEl = null;
+    this.popZoomSync = null;
     if (this.popClose) { removeEventListener('pointerdown', this.popClose); this.popClose = null; }
     if (this.popKey) { removeEventListener('keydown', this.popKey, true); this.popKey = null; }
     if (this.popResize) { removeEventListener('resize', this.popResize); this.popResize = null; }
@@ -1967,15 +2200,55 @@ class BookReader {
       fontSel.style.fontFamily = s.font;
     });
 
+    const zoomOutBtn = ib('zoom-out', 'Zoom out (Ctrl+-)', () => {
+      if (this.s.mode === 'scroll') this.scrollZoomTo((this.scrollZoomMotion?.target ?? this.scrollZoom) / 1.1);
+      else this.stepZoom(-1);
+      syncZoomRow();
+    });
+    const zoomValBtn = h('button', { type: 'button', class: 'zoom-val', title: 'Zoom presets', onclick: (e) => this.zoomMenu(e) }, '100%');
+    const zoomInBtn = ib('zoom-in', 'Zoom in (Ctrl+=)', () => {
+      if (this.s.mode === 'scroll') this.scrollZoomTo((this.scrollZoomMotion?.target ?? this.scrollZoom) * 1.1);
+      else this.stepZoom(1);
+      syncZoomRow();
+    });
+    const fitWBtn = ib('fit-w', 'Fit width', () => { this.chooseFit('width'); syncZoomRow(); });
+    const fitPBtn = ib('fit-p', 'Fit page', () => { this.chooseFit('page'); syncZoomRow(); });
+    const fitGroup = h('div', { class: 'group tp-fit-group' }, fitWBtn, fitPBtn);
+    const resetScrollBtn = h('button', { type: 'button', class: 'btn tp-zoom-reset', onclick: () => { this.scrollZoomTo(1); syncZoomRow(); } }, 'Reset');
+    const syncZoomRow = (snapArg) => {
+      if (this.s.mode === 'paged') {
+        const snap = snapArg || this.zoomCtrl?.snapshot();
+        if (snap) {
+          zoomValBtn.textContent = snap.displayPercent;
+          fitWBtn.classList.toggle('on', snap.fitMode === 'width');
+          fitPBtn.classList.toggle('on', snap.fitMode === 'page');
+        }
+        fitGroup.hidden = false;
+        resetScrollBtn.hidden = true;
+      } else {
+        const z = this.scrollZoomMotion?.target ?? this.scrollZoom ?? 1;
+        zoomValBtn.textContent = Math.round(z * 100) + '%';
+        fitGroup.hidden = true;
+        resetScrollBtn.hidden = false;
+      }
+    };
+    this.popZoomSync = (snap) => { if (pop.isConnected) syncZoomRow(snap); };
+    syncers.push(() => syncZoomRow());
+
     const scrollArea = h('div', { class: 'tool-pop-scroll' },
       pageColorsSection,
       h('hr'),
+      h('div', { class: 'tp-row' }, h('span', { class: 'tool-name' }, 'Zoom'),
+        h('div', { class: 'tp-zoom-ctrl' },
+          h('div', { class: 'group' }, zoomOutBtn, zoomValBtn, zoomInBtn),
+          fitGroup,
+          resetScrollBtn)),
       h('div', { class: 'tp-row' }, h('span', { class: 'tool-name' }, 'Size'),
         h('div', { class: 'tp-size-ctrl' },
           h('div', { class: 'group' }, sizeDown, sizeUp),
           sizeRange,
           sizeOut)),
-      h('div', { class: 'tp-row' }, h('span', { class: 'tool-name' }, 'Font'), fontSel),
+      h('div', { class: 'tp-row' }, h('span', { class: 'tool-name' }, 'Font'), fontSel, fontAccessButton(fontSel, fillBookFonts)),
       sliderRow('Spacing', 'lh', { min: 1.1, max: 2.4, step: 0.05, fmt: (v) => v.toFixed(2) }),
       h('hr'),
       h('div', { class: 'tp-row' }, h('span', { class: 'tool-name' }, 'Align'),
@@ -2003,7 +2276,7 @@ class BookReader {
     placeAnchoredPop(pop, this.settingsBtn);
 
     const close = (e) => {
-      if (pop.contains(e.target) || this.settingsBtn?.contains(e.target)) return;
+      if (pop.contains(e.target) || this.settingsBtn?.contains(e.target) || e.target?.closest?.('.bk-zoom-menu, .menu')) return;
       this.closeSettingsPop();
     };
     const onKey = (e) => {
@@ -2121,68 +2394,46 @@ class BookReader {
   extraChromeMenuItems() {
     return [
       { heading: 'Document' },
-      { icon: 'globe', label: 'Document properties', run: () => this.properties() },
+      { icon: 'info', label: 'Document properties', run: () => this.properties() },
     ];
   }
 
   properties() {
-    const label = (this.ctx.format || 'book').toUpperCase();
-    const fmtIcon = formatIconUrl(this.ctx.format);
-    const size = this.ctx.bytes.length >= 1048576
-      ? (this.ctx.bytes.length / 1048576).toFixed(2) + ' MB'
-      : Math.max(1, Math.ceil(this.ctx.bytes.length / 1024)) + ' KB';
-    const rows = [
-      ['File', this.ctx.name],
-      ['Title', this.book.title],
-      ['Author', this.book.author],
-      ['Format', label],
-      ['Chapters', String(this.book.chapters?.length || 0)],
-      ['Size', size],
-    ];
-    const head = h('div', { class: 'doc-props-head' },
-      fmtIcon ? h('img', { class: 'doc-props-icon', src: fmtIcon, alt: label }) : null,
-      h('div', {},
-        h('div', { class: 'doc-props-name' }, this.book.title || this.ctx.name),
-        h('div', { class: 'hint' }, label)));
-    const list = h('div', {
-      html: rows.filter((r) => r[1]).map(([k, v]) => `<div style="display:flex;gap:12px;padding:5px 0;border-bottom:1px solid var(--line)"><span class="hint" style="width:100px">${k}</span><span>${esc(v)}</span></div>`).join(''),
-    });
-    modal({ title: 'Document properties', body: h('div', {}, head, list), actions: [{ label: 'Close', cls: 'primary' }] });
+    const { title, author, lang, chapters } = this.book;
+    const details = this.book.properties || {
+      title, author,
+      description: [['Title', title], ['Author', author], ...(lang ? [['Language', lang]] : [])],
+    };
+    const item = { ...this.ctx.meta, cover: this.book.cover || this.ctx.meta.cover };
+    return showDocumentProperties(item, () => ({
+      ...details,
+      advanced: [...(details.advanced || []), ['Chapters', chapters.length]],
+    }));
   }
 
   onTheme() { /* CSS variables handle theme switching */ }
-  /** Called as the sidebar starts to slide. If the text must reflow (new width or column count), fade it out during the slide. */
-  onSidebarToggle(open, delta) {
+  // Keep the current spread visible while the sidebar moves. Resize once at rest.
+  onSidebarToggle() {
     if (this.reducedMotionQuery?.matches || !this.wrap.isConnected) return;
-    if (this.s.mode === 'paged') {
-      const room = this.paneRoom();
-      const nextRoom = { width: room.width + delta, height: room.height };
-      if (isTinyPane(nextRoom)) return;
-      const a = computeColumnCount(room.width, this.s.cols);
-      const b = computeColumnCount(nextRoom.width, this.s.cols);
-      if (a === b && room.width === nextRoom.width) return;
-      this.sbFade = true;
-      Object.assign(this.content.style, { transition: 'opacity .16s ease', opacity: '0' });
-      return;
-    }
-    const W = this.wrap.clientWidth, a = this.geom(W), b = this.geom(W + delta);
-    if (a.cols === b.cols && a.width === b.width) return;
-    this.sbFade = true;
-    Object.assign(this.content.style, { transition: 'opacity .16s ease', opacity: '0' });
+    this.sidebarMoving = true;
+    this.paginationSession?.cancelPendingResize();
+    this.pane.style.width = this.pane.clientWidth + 'px';
+    this.pane.style.left = '50%';
+    this.pane.style.translate = '-50% 0';
   }
   onResize() {
     cancelAnimationFrame(this.rt);
     this.rt = requestAnimationFrame(() => {
       if (!this.wrap.isConnected) return;
+      if (this.sidebarMoving) {
+        this.sidebarMoving = false;
+        Object.assign(this.pane.style, { width: '', left: '', translate: '' });
+      }
       if (this.s.mode === 'paged') {
         this.schedulePagedResize();
       } else {
         this.finishScrollZoom();
         this.relayout();
-      }
-      if (this.sbFade) {
-        this.sbFade = false;
-        Object.assign(this.content.style, { transition: 'opacity .22s ease', opacity: '1' });
       }
     });
   }
@@ -2195,6 +2446,8 @@ class BookReader {
     }
     this.closeSettingsPop();
     this.closeLayoutPop();
+    this.headerHoverCard?.destroy();
+    clearTimeout(this.scrollSettleTimer);
     clearTimeout(this.sst); kvSet('bookSettings', this.s);
     clearTimeout(this.paneSaveTimer);
     clearTimeout(this.mt);
