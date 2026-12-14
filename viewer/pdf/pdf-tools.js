@@ -1,3 +1,4 @@
+import { captureTextRange, restoreTextRange, formatRuns } from './pdf-selection.js';
 // PDF annotation layer: rendering + interactive tools + property bar
 import { fontAccessButton, h, icon, ib, esc, uid, clamp, modal, pickFile, readAsDataURL, showMenu, hideMenu, selectionMenu, HL_COLORS, toast, TTS, getSystemFonts, cachedSystemFonts, SYMBOL_FONT_RE } from '../util.js';
 import { arrowHead, lineShapes, LINE_STYLES, scriptMetrics, cssFontFamily, textFontSpec, STD_FONTS } from './pdf-export.js';
@@ -291,11 +292,44 @@ export class PdfTools {
     }
   }
   /** Property controls for one annotation, refreshed in place as values change. */
-  annotPropNode(key, id) {
+  rangeProps(a, target) {
+    let offset = 0;
+    const run = a.runs?.find(r => (offset += r.text.replace(/\n/g, '').length) > target.start);
+    return { ...a, ...run?.style, fontSize: a.fontSize * (run?.style?.sizeRatio ?? 1) };
+  }
+
+  styleRange(a, el, target, k, value) {
+    a.text = el.innerText.replace(/\n$/, '');
+    const runs = readParagraphRuns(el, a.text, a.runs);
+    a.runs = formatRuns(runs, target, prev => {
+      const next = { ...prev, [k]: value };
+      if (k === 'fontSize') {
+        next.sizeRatio = value / a.fontSize;
+        delete next.fontSize;
+      }
+      if (k === 'script') {
+        next.normalRatio ??= prev.sizeRatio ?? 1;
+        next.sizeRatio = next.normalRatio * (value ? 0.7 : 1);
+        next.raise = value === 'sup' ? 0.46 : value === 'sub' ? -0.3 : 0;
+      }
+      if (['font', 'bold', 'italic'].includes(k)) {
+        next.css = { family: cssFontFamily(next.font || a.font),
+          weight: (next.bold ?? a.bold) ? '700' : '400', style: (next.italic ?? a.italic) ? 'italic' : 'normal' };
+      }
+      return next;
+    });
+    renderParagraphText(el, a);
+    fitParagraphLines(el, a);
+    restoreTextRange(el, target);
+  }
+
+  annotPropNode(key, id, target) {
     const wrap = h('div', { class: 'menu-props' });
+    if (target) wrap.classList.add('range-format');
     const fill = () => {
       this.closeOverlay?.();
-      const cur = this.find(key, id);
+      const annotation = this.find(key, id);
+      const cur = annotation && target ? this.rangeProps(annotation, target) : annotation;
       wrap.replaceChildren();
       if (!cur) return;
       let fields = TOOLS.find((t) => t.id === toolForAnnot(cur))?.props || (RECTLIKE.has(cur.type) ? ['opacity'] : []);
@@ -303,6 +337,15 @@ export class PdfTools {
       if (!fields.length) return;
       const set = (k, v, o = {}) => {
         const a = this.find(key, id); if (!a) return;
+        if (target) {
+          if (!target.el.isContentEditable || k === 'align') return;
+          this.styleRange(a, target.el, target, k, v);
+          if (!o.live) {
+            this.app.commit([key], { render: false });
+            if (!o.keep) fill();
+          }
+          return;
+        }
         if (['font', 'bold', 'italic'].includes(k)) { delete a.cssFont; delete a.css; }
         if (k === 'fontSize' && a.baselineOffset != null) a.baselineOffset *= v / a.fontSize;
         a[k] = v;
@@ -703,7 +746,7 @@ export class PdfTools {
             pointerEvents: interactive || (a.edit && this.tool === 'edittext') ? 'auto' : 'none',
           });
           this.paintLiveText(d, a);
-          if (a.paragraph) {
+          if (a.paragraph || a.runs) {
             d.setAttribute('aria-label', 'Edit PDF paragraph');
             renderParagraphText(d, a);
           } else d.textContent = a.text;
@@ -1025,17 +1068,20 @@ export class PdfTools {
   textMenuItems(pv, a, el) {
     const id = a.id;
     const editing = el.isContentEditable;
-    const selText = getSelection().toString();
+    const target = editing && captureTextRange(el);
+    if (target) target.el = el;
+    const selText = target?.text || '';
     const text = selText.trim() || a.text || '';
     const rect = el.getBoundingClientRect();
     const items = [];
-    const props = this.annotPropNode(pv.key, id);
+    const props = this.annotPropNode(pv.key, id, target);
+    props.classList.add('pdf-text-menu');
     if (props.childElementCount) items.push({ node: props }, '-');
     if (editing) {
       items.push(
-        { icon: 'copy', label: 'Cut', kbd: 'Ctrl+X', run: () => { navigator.clipboard.writeText(selText); document.execCommand('delete'); } },
+        { icon: 'copy', label: 'Cut', kbd: 'Ctrl+X', run: () => { if (target) { restoreTextRange(el, target); navigator.clipboard.writeText(selText); document.execCommand('delete'); } } },
         { icon: 'copy', label: 'Copy', kbd: 'Ctrl+C', run: () => navigator.clipboard.writeText(selText || a.text || '') },
-        { icon: 'copy', label: 'Paste', kbd: 'Ctrl+V', run: async () => { el.focus(); const t = await navigator.clipboard.readText().catch(() => ''); if (t) document.execCommand('insertText', false, t); } },
+        { icon: 'copy', label: 'Paste', kbd: 'Ctrl+V', run: async () => { el.focus(); const t = await navigator.clipboard.readText().catch(() => ''); if (t && el.isContentEditable) { if (target) restoreTextRange(el, target); document.execCommand('insertText', false, t); } } },
         { icon: 'check', label: 'Select all', kbd: 'Ctrl+A', run: () => { el.focus(); const r = document.createRange(); r.selectNodeContents(el); const s = getSelection(); s.removeAllRanges(); s.addRange(r); } },
         '-');
     } else {
@@ -1045,8 +1091,12 @@ export class PdfTools {
     items.push(
       { icon: 'speak', label: 'Read aloud', run: () => TTS.speakText(text) },
       { icon: 'book', label: 'Dictionary', run: () => window.InkLookup.show({ mode: 'dictionary', text, rect }) },
-      { icon: 'globe', label: 'Translate', run: () => window.InkLookup.show({ mode: 'translate', text, rect }) },
-      '-',
+      { icon: 'globe', label: 'Translate', run: () => window.InkLookup.show({ mode: 'translate', text, rect }) });
+    if (target) {
+      props.selectionBounds = target.rect;
+      return items;
+    }
+    items.push('-',
       { icon: 'copy', label: 'Duplicate', kbd: 'Ctrl+D', run: () => this.duplicate() },
       { icon: 'up', label: 'Bring to front', run: () => this.reorder(pv.key, id, 1) },
       { icon: 'down', label: 'Send to back', run: () => this.reorder(pv.key, id, -1) },
@@ -1460,6 +1510,7 @@ export class PdfTools {
     const finish = () => {
       if (this.activeTextEdit?.finish !== finish) return;
       this.activeTextEdit = null;
+      d.onblur = null;
       a.text = d.innerText.replace(/\n$/, '');
       if (draft && JSON.stringify(a) === draft) {
         const remaining = this.annots(pv.key).filter(item => item !== a);
@@ -1476,7 +1527,7 @@ export class PdfTools {
       }
       d.contentEditable = 'false';
       d.onpaste = null;
-      if (a.paragraph) {
+      if (a.paragraph || a.runs) {
         d.removeAttribute('role');
         d.removeAttribute('aria-multiline');
         a.runs = readParagraphRuns(d, a.text, a.runs);
@@ -1497,19 +1548,19 @@ export class PdfTools {
       if (a.paragraph) fitParagraphLines(d, a);
       this.app.setSaveAvailable(this.app.isDirty() || d.innerText.replace(/\n$/, '') !== startText);
     };
-    d.addEventListener('blur', () => {
+    d.onblur = () => {
       const menu = document.getElementById('ctx-menu');
       if (menu && !menu.hidden) {
         const mo = new MutationObserver(() => {
           if (!menu.hidden) return;
           mo.disconnect();
-          if (d.isConnected && d.isContentEditable) finish();
+          if (d.isConnected && d.isContentEditable && document.activeElement !== d) finish();
         });
         mo.observe(menu, { attributes: true, attributeFilter: ['hidden'] });
         return;
       }
       finish();
-    }, { once: true });
+    };
     d.onkeydown = (e) => {
       e.stopPropagation();
       if (e.key === 'Escape') { hideMenu(); d.blur(); return; }
@@ -1521,7 +1572,16 @@ export class PdfTools {
         return;
       }
       if ((e.ctrlKey || e.metaKey) && ['b', 'i', 'u', '=', '+'].includes(k)) {
-        e.preventDefault(); // formatting applies to the whole box (keeps the PDF export exact)
+        e.preventDefault();
+        const target = captureTextRange(d);
+        if (target) {
+          const p = this.rangeProps(a, target);
+          const field = ({ b: 'bold', i: 'italic', u: 'underline' })[k] || 'script';
+          const script = e.shiftKey ? 'sup' : 'sub';
+          this.styleRange(a, d, target, field, field === 'script' ? (p.script === script ? '' : script) : !p[field]);
+          this.app.commit([pv.key], { render: false });
+          return;
+        }
         if (k === 'b' || k === 'i') {
           const prop = k === 'b' ? 'bold' : 'italic';
           a[prop] = !a[prop];

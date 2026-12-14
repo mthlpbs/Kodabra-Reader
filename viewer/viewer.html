@@ -8,6 +8,7 @@
 <title>kodabra Reader</title>
 <script src="boot-head.js"></script>
 <link rel="stylesheet" href="viewer.css">
+<link rel="stylesheet" href="markdown/workspace.css">
 <link rel="stylesheet" href="loading-scene.css">
 <style>
   /* Fragment filters must live in the document. An external stylesheet resolves url(#id) against the css file. */
@@ -91,13 +92,22 @@
   <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
   <symbol id="i-full" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></symbol>
   <symbol id="i-full-exit" viewBox="0 0 24 24"><path d="M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3"/></symbol>
-  <symbol id="i-pin" viewBox="0 0 24 24"><path d="m9 3 6 0-1.2 6.2L17 11l-5 5-5-5 3.2-1.8z"/><path d="M12 16v5"/></symbol>
-  <symbol id="i-lens" viewBox="0 0 24 24"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><circle cx="12" cy="12" r="3.2"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><g transform="rotate(38 12 12)"><path d="M7 3h10l-1.5 2v5l3 3v1H5.5v-1l3-3V5z"/><path d="M12 14v7"/></g></symbol>
+  <symbol id="i-device-auto" viewBox="0 0 24 24"><rect x="2" y="4" width="16" height="12" rx="2"/><path d="M7 20h5m-2-4v4"/><rect x="15" y="9" width="7" height="12" rx="1.5" fill="var(--pop-solid)"/></symbol>
+  <symbol id="i-device-desktop" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M7 21h10m-5-4v4"/></symbol>
+  <symbol id="i-device-tablet" viewBox="0 0 24 24"><rect x="4" y="2" width="16" height="20" rx="2.5"/><path d="M11 19h2"/></symbol>
+  <symbol id="i-device-phone" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 19h2"/></symbol>
+  <!-- Google Symbols · google_lens · https://fonts.gstatic.com/s/i/short-term/release/googlesymbols/google_lens/default/24px.svg -->
+  <symbol id="i-lens" viewBox="0 -960 960 960"><path fill="currentColor" stroke="none" d="M760-560v-80q0-51-34.5-85.5T640-760h-80v-80h80q85 0 142.5 57.5T840-640v80h-80ZM320-120q-83 0-141.5-58.5T120-320v-80h80v80q0 50 35 85t85 35h80v80h-80Zm160-220q-58 0-99-41t-41-99q0-58 41-99t99-41q58 0 99 41t41 99q0 58-41 99t-99 41Zm240 180q-33 0-56.5-23.5T640-240q0-33 23.5-56.5T720-320q33 0 56.5 23.5T800-240q0 33-23.5 56.5T720-160ZM120-560v-80q0-85 58.5-142.5T320-840h80v80h-80q-50 0-85 34.5T200-640v80h-80Z"/></symbol>
+  <symbol id="i-scan-text" viewBox="0 0 24 24"><path d="M3 8V5a2 2 0 0 1 2-2h3m8 0h3a2 2 0 0 1 2 2v3m0 8v3a2 2 0 0 1-2 2h-3m-8 0H5a2 2 0 0 1-2-2v-3M7 8h10M7 12h10M7 16h6"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
   <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V2H6.5A2.5 2.5 0 0 0 4 4.5z"/><path d="M20 17v5H6.5A2.5 2.5 0 0 1 4 19.5"/></symbol>
   <symbol id="i-pages" viewBox="0 0 24 24"><path d="M2 4h8a2 2 0 0 1 2 2v14a2 2 0 0 0-2-2H2zM22 4h-8a2 2 0 0 0-2 2v14a2 2 0 0 1 2-2h8z"/></symbol>
   <symbol id="i-scroll" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2"/><path d="M9 7h6M9 11h6M9 15h4"/></symbol>
+  <symbol id="i-cut" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="m8 8 12 12M8 16 20 4"/></symbol>
+  <symbol id="i-paste" viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="5" rx="2"/><path d="M8 4H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-3M8 12h8M8 16h6"/></symbol>
   <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+  <symbol id="i-translate" viewBox="0 0 24 24"><path d="M2 5h12M8 2v3M12 5c-1 5-4 9-10 12M4 8c1.4 3 3.7 5.3 6 6.5M11 22l5.5-13L22 22M13 18h7"/></symbol>
   <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20"/></symbol>
   <symbol id="i-fit-w" viewBox="0 0 24 24"><path d="M3 12h18M7 8l-4 4 4 4M17 8l4 4-4 4"/></symbol>
   <symbol id="i-fit-p" viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="1"/></symbol>
@@ -113,6 +123,7 @@
   <symbol id="i-more-vertical" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
   <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-details" viewBox="0 0 24 24"><path d="M3 5h18M3 10h10m4 0h4M3 15h10m4 0h4M3 20h10m4 0h4"/></symbol>
   <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></symbol>
@@ -128,10 +139,13 @@
     <div class="tb-left">
       <button class="ib" id="btn-home" title="Library (Alt+L)"><svg><use href="#i-home"/></svg></button>
       <button class="ib" id="btn-sidebar" title="Toggle sidebar (F4)" aria-controls="sidebar" aria-expanded="false"><svg><use href="#i-sidebar"/></svg></button>
-      <div class="home-brand-logo" id="home-brand-logo" aria-hidden="true">
+      <button type="button" id="home-brand" aria-label="Kodabra Reader Library" title="Library">
+        <span class="home-brand-logo" id="home-brand-logo" aria-hidden="true">
         <img class="logo-glyph" src="../icons/glyph.png" alt="">
         <img class="logo-mark" src="../icons/mark.png" alt="">
-      </div>
+        </span>
+        Kodabra Reader
+      </button>
       <div class="doc-title" id="doc-title"><span id="doc-title-text">Kodabra Reader</span><span id="doc-subtitle" class="doc-subtitle" hidden></span></div>
     </div>
     <div class="tb-center" id="tb-center"></div>
@@ -174,6 +188,14 @@
               </div>
               <div class="rail-folders" id="rail-folders"></div>
             </div>
+            <div class="rail-pdf" role="group" aria-label="PDF tools">
+              <button type="button" class="rail-item" id="rail-merge-pdf">
+                <svg><use href="#i-merge"/></svg>Merge PDFs
+              </button>
+              <button type="button" class="rail-item" id="rail-split-pdf">
+                <svg><use href="#i-split"/></svg>Split PDF
+              </button>
+            </div>
           </aside>
           <div class="home-main">
             <div class="home-bar">
@@ -187,10 +209,10 @@
                   <input type="search" id="home-search" placeholder="Search…" aria-label="Filter items" autocomplete="off" spellcheck="false">
                   <button type="button" class="home-search-clear" id="home-search-clear" title="Clear search" aria-label="Clear search" hidden><svg><use href="#i-x"/></svg></button>
                 </label>
-                <button type="button" class="btn ghost home-sort-btn" id="btn-home-sort" title="Sort" aria-haspopup="menu"><svg><use href="#i-sort"/></svg><span id="home-sort-lbl">Recent</span></button>
+                <button type="button" class="btn ghost home-sort-btn" id="btn-home-sort" title="Sort" aria-haspopup="menu"><svg><use href="#i-sort"/></svg><span id="home-sort-lbl">Name</span></button>
                 <div class="group home-view-seg" id="home-view-toggle" role="group" aria-label="Layout">
                   <button type="button" class="ib on" data-mode="grid" title="Grid view" aria-label="Grid view" aria-pressed="true"><svg><use href="#i-grid"/></svg></button>
-                  <button type="button" class="ib" data-mode="list" title="List view" aria-label="List view" aria-pressed="false"><svg><use href="#i-list"/></svg></button>
+                  <button type="button" class="ib" data-mode="list" title="Details view" aria-label="Details view" aria-pressed="false"><svg><use href="#i-details"/></svg></button>
                 </div>
                 <div class="home-bar-actions" id="home-bar-actions"></div>
               </div>

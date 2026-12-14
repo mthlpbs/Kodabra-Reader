@@ -247,7 +247,7 @@ int main() {
   }
 
   // 5. Verify PDF page-1 rendering (including leading bytes before %PDF-)
-  //    from an explicit STA thread (matching Explorer dllhost.exe), and verify the cover has no red badge.
+  //    from an explicit STA thread (matching Explorer dllhost.exe), and verify only the upper-left quadrant carries the format badge.
   {
     std::string body = "%PDF-1.4\n";
     std::vector<size_t> offs(5, 0);
@@ -304,7 +304,7 @@ int main() {
         }
         if (saw_red_badge) break;
       }
-      // Verify top-left quadrant does NOT carry a red badge overlay (bottom-right layout only)
+      // The reader uses an upper-left format badge.
       bool saw_top_left_red = false;
       for (int y = 0; y < h / 4; ++y) {
         for (int x = 0; x < w / 4; ++x) {
@@ -312,8 +312,39 @@ int main() {
           if (p[2] > 160 && p[2] > p[1] + 40 && p[2] > p[0] + 40) saw_top_left_red = true;
         }
       }
-      assert(!saw_top_left_red);
+      assert(saw_top_left_red);
       DeleteObject(hbmp);
+      auto* stream = SHCreateMemStream(reinterpret_cast<const BYTE*>(body.data()), static_cast<UINT>(body.size()));
+      assert(stream);
+      for (uint32_t side : {32u, 40u, 48u, 128u}) {
+        assert(kodabra_thumb::RenderThumbnailFromStream(stream, body.size(), ".pdf", side, &hbmp));
+        assert(GetObjectW(hbmp, sizeof(ds), &ds) > 0);
+        assert(std::max(ds.dsBm.bmWidth, ds.dsBm.bmHeight) == side);
+        const auto* data = static_cast<const uint8_t*>(ds.dsBm.bmBits);
+        int red = 0;
+        for (int y = 0; y < ds.dsBm.bmHeight / 2; ++y)
+          for (int x = 0; x < ds.dsBm.bmWidth / 2; ++x) {
+            const auto* pixel = data + 4 * (y * ds.dsBm.bmWidth + x);
+            if (pixel[2] > pixel[1] + 40 && pixel[2] > pixel[0] + 40) ++red;
+          }
+        assert(red >= 40);
+        DeleteObject(hbmp);
+      }
+      stream->Release();
+      // A valid PDF with a large comment before its xref exercises the
+      // seekable stream path with correct offsets and no enormous test asset.
+      std::string large = body.substr(0, xref_pos);
+      large += "%";
+      large.append(32u * 1024u * 1024u, ' ');
+      large += "\n";
+      const size_t new_xref = large.size();
+      large += body.substr(xref_pos, body.find("startxref", xref_pos) - xref_pos);
+      large += "startxref\n" + std::to_string(new_xref) + "\n%%EOF\n";
+      stream = SHCreateMemStream(reinterpret_cast<const BYTE*>(large.data()), static_cast<UINT>(large.size()));
+      assert(stream);
+      assert(kodabra_thumb::RenderThumbnailFromStream(stream, large.size(), ".pdf", 48u, &hbmp));
+      DeleteObject(hbmp);
+      stream->Release();
       CoUninitialize();
     });
     sta_thr.join();

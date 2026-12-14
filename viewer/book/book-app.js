@@ -1,31 +1,22 @@
 import { wheelZoom, easedZoom } from '../zoom/gesture.js';
 import { copyReaderArea } from '../pdf/pdf-image-copy.js';
 
-// A paragraph's element box also covers the whitespace after each line.
-// Check the glyphs on either side of the nearest caret before starting a drag.
-function overBookText(x, y) {
-  const range = document.caretRangeFromPoint(x, y);
-  const node = range?.startContainer;
-  if (node?.nodeType !== Node.TEXT_NODE || !node.parentElement?.closest('.bk-content')) return false;
-  const offset = range.startOffset;
-  range.setStart(node, Math.max(0, offset - 1));
-  range.setEnd(node, Math.min(node.length, offset + 1));
-  return [...range.getClientRects()].some(r => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom);
-}
+import { overReaderText } from '../area-geometry.js';
 // Reflowable eBook reader (EPUB, MOBI, FB2, TXT)
 import { zoomControls, fontAccessButton, $, $$, h, icon, ib, esc, setSmoothText, attachHeaderHoverCard, uid, clamp, toast, prompt, showMenu, hideMenu, selectionMenu, placeAnchoredPop, HL_COLORS, TTS, kvGet, kvSet, downloadBlob, getSystemFonts, cachedSystemFonts, SYMBOL_FONT_RE, PAGE_THEMES, startLens, findBar, paintFindSteps, revealFindResult } from '../util.js';
 import { showDocumentProperties } from '../document-properties.js';
 import { parseEpub, parseMobi, parseFb2, parseTxt } from './parsers.js';
-import { ZoomController, ZOOM_PRESETS, isTinyPane, isSameZoom } from '../zoom/zoom-controller.js';
+import { ZoomController, EASE_DURATION_MS, ZOOM_PRESETS, isTinyPane, isSameZoom } from '../zoom/zoom-controller.js';
 import { computeColumnCount, computeLayoutPageSize, computePageGeometry, computePaneZoomFromSavedSize, DEFAULT_MAX_LINE_PT } from './page-geometry.js';
 import { indexChapterBlocks, captureAnchor, resolveAnchorRange, normalizeAnchor } from './text-anchor.js';
 import { extractChapterBlocksFromDom, paginateBlocks, findPageForAnchor, PaginationSession, RESIZE_DEBOUNCE_MS } from './epub-paginator.js';
 import { LiveReflowGovernor } from './live-reflow.js';
 import { BookReferences, decorateChapterReferences } from './book-references.js';
 import { svgMenuItems, imgMenuItems, tableMenuItems, linkMenuItems } from './book-media.js';
-import { nestFlatToc, renderTocTree, expandTocAncestors, estimateChapterStartPages, estimateBookPageStats, resolveBookHeaderCenter, bookPageToChapterOffset } from '../toc-tree.js';
+import { nestFlatToc, renderTocTree, expandTocAncestors, estimateChapterStartPages, estimateBookPageStats, bookPageToChapterOffset } from '../toc-tree.js';
 
 const GAP = 64;
+const PINCH_EASE_MS = 85;
 const SCROLL_MIN_ZOOM = 0.4, SCROLL_MAX_ZOOM = 4;
 const FONTS = [['Georgia, serif', 'Georgia'], ['"Palatino Linotype","Book Antiqua",Palatino,serif', 'Palatino'], ['"Iowan Old Style","Charter","Bitstream Charter",serif', 'Charter'],
   ['"Times New Roman",Times,serif', 'Times'], ['system-ui,"Segoe UI",Roboto,sans-serif', 'System Sans'], ['Verdana,Geneva,sans-serif', 'Verdana'],
@@ -102,8 +93,6 @@ class BookReader {
     this.decodedChapters = new Set();
     this.renderedStageZoom = 1;
     this.zoomStageRect = null;
-    this.previewRaf = 0;
-    this.pendingPreviewSnap = null;
     this.lastPaneSize = null;
     this.lastLiveFrameAt = 0;
     this.liveGesture = false;
@@ -198,6 +187,8 @@ class BookReader {
 
     this.zoomCtrl = new ZoomController({
       initialZoom: 1,
+      interpolate: easedZoom,
+      pinchDuration: PINCH_EASE_MS,
       reducedMotion: Boolean(this.reducedMotionQuery?.matches),
       onUpdate: (snap) => this.onZoomUpdate(snap),
       onSettle: (snap) => this.onZoomSettle(snap),
@@ -211,7 +202,7 @@ class BookReader {
 
   /* ============ UI ============ */
   buildUI() {
-    const { view, right, center } = this.ui;
+    const { view, right } = this.ui;
     this.wrap = h('div', { class: 'book-wrap' });
     this.head = h('div', { class: 'reader-head book-head' }, this.headL = h('span'), this.headR = h('span'));
     this.pane = h('div', { class: 'book-viewport', tabindex: -1 });
@@ -235,22 +226,8 @@ class BookReader {
     this.wrap.append(this.pubCss, this.head, this.pane, this.flag, this.prevNav, this.nextNav);
     view.append(this.wrap);
 
-    this.centerLbl = h('div', { class: 'tb-center-label hint', tabindex: 0, hidden: true });
-    center.append(this.centerLbl);
-    const initialCenter = resolveBookHeaderCenter({
-      toc: this.book.toc,
-      ch: this.ch,
-      chapterTitle: this.tocTitleFor(this.ch),
-      author: this.book.author,
-      chapterCount: this.book.chapters.length,
-    });
-    if (initialCenter.text) {
-      this.centerLbl.dataset.smoothVal = initialCenter.text;
-      this.centerLbl.textContent = initialCenter.text;
-      this.centerLbl.title = initialCenter.text;
-      this.centerLbl.hidden = false;
-    }
-    this.headerHoverCard = attachHeaderHoverCard(this.centerLbl, () => this.buildHeaderInfoNodes());
+    this.showChapterTitle(this.tocTitleFor(this.ch));
+    this.headerHoverCard = attachHeaderHoverCard(this.ui.title, () => this.buildHeaderInfoNodes());
     this.bmBtn = ib('bookmark', 'Bookmark this page (B)', () => this.toggleBookmark());
     this.settingsBtn = h('button', { class: 'ib', title: 'Appearance', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', html: icon('text-size'), onclick: (e) => this.settingsPop(e) });
     this.layoutBtn = h('button', { class: 'ib', title: 'Page setup', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', html: icon('page-setup'), onclick: (e) => this.layoutPop(e) });
@@ -320,8 +297,9 @@ class BookReader {
     this.pageResize = new ResizeObserver(() => {
       if (this.sidebarMoving) return;
       if (this.s.mode === 'scroll') {
-        if (Math.abs((this.scrollZoom || 1) - 1) >= 0.001) {
-          this.vpH = this.scrollVp.offsetHeight;
+        const height = this.scrollVp.offsetHeight;
+        if (height !== this.vpH) {
+          this.vpH = height;
           this.updatePageBounds();
         }
       } else {
@@ -369,11 +347,11 @@ class BookReader {
     this.wrap.addEventListener('pointerdown', (e) => {
       clearTimeout(this.selBubbleTimer);
       this.selBubbleTimer = 0;
-      if (this.s.mode === 'scroll') this.finishScrollZoom();
+      if (this.s.mode === 'scroll' && !e.target.closest('.cap-zoom')) this.finishScrollZoom();
       if (e.button === 0 && e.pointerType === 'mouse' && !e.defaultPrevented &&
           !e.shiftKey && !e.ctrlKey && !e.metaKey &&
           !e.target.closest('input, textarea, select, button, a, .book-nav, [contenteditable=true], [role=button]') &&
-          (e.altKey || !overBookText(e.clientX, e.clientY))) {
+          (e.altKey || !overReaderText(e.clientX, e.clientY))) {
         e.preventDefault();
         getSelection()?.removeAllRanges();
         copyReaderArea(null, e);
@@ -557,25 +535,14 @@ class BookReader {
       this._commitSeq = (this._commitSeq || 0) + 1;
       this.paginationSession?.cancelPendingResize();
       this.zoomStageRect = null;
-      this.lastLiveFrameAt = 0;
+      this.lastPreviewZoom = this.renderedStageZoom;
+      this.lastLiveFrameAt = performance.now();
+      this.nextReflowAt = this.lastLiveFrameAt + EASE_DURATION_MS;
       this.liveGovernor.start(this.ch);
     }
-    // The controller already ticks eased zoom on animation frames. Only raw
-    // pinch events need a separate frame to coalesce multiple inputs.
-    this.pendingPreviewSnap = snap;
-    if (snap.phase !== 'pinching') {
-      cancelAnimationFrame(this.previewRaf);
-      this.liveZoomFrame();
-    } else if (!this.previewRaf) {
-      this.previewRaf = requestAnimationFrame(() => this.liveZoomFrame());
-    }
-  }
-
-  liveZoomFrame() {
-    this.previewRaf = 0;
-    const snap = this.pendingPreviewSnap;
-    this.pendingPreviewSnap = null;
-    if (!snap || this.s.mode !== 'paged' || !this.activeSurface || !this.activeStage) return;
+    // Input can retarget an animation several times before its next frame.
+    if (snap.current === this.lastPreviewZoom && snap.phase !== 'settling') return;
+    this.lastPreviewZoom = snap.current;
 
     if (this.isFixedChapter()) {
       // Fixed-layout pages never reflow: scale the page live.
@@ -587,15 +554,18 @@ class BookReader {
     const t0 = performance.now();
     const limited = !this.liveGovernor.canReflow(snap.current);
     if (snap.current === this.renderedStageZoom && !this.zoomStageRect) return;
-    if (!this.geomState || (limited && this.lastLiveFrameAt && t0 - this.lastLiveFrameAt < 48 && snap.phase !== 'settling')) {
+    // Keep a short step on the compositor. During sustained zoom, periodically
+    // repaginate at the reading anchor and leave slower chapters time to paint.
+    const frameMs = t0 - this.lastLiveFrameAt;
+    this.lastLiveFrameAt = t0;
+    if (!this.geomState || (snap.phase !== 'settling' && t0 < this.nextReflowAt)) {
       this.paintZoomPreview(snap);
       return;
     }
-    const frameMs = !limited && this.lastLiveFrameAt ? (t0 - this.lastLiveFrameAt) : 0;
     const ok = this.reflowInPlace(snap.current);
     const now = performance.now();
     const layoutMs = now - t0;
-    this.lastLiveFrameAt = t0;
+    this.nextReflowAt = now + Math.max(limited ? 150 : 90, layoutMs * 5);
     if (!ok) return;
     this.zoomStageRect = null;
     this.liveGovernor.record(snap.current, { layoutMs, frameMs });
@@ -664,11 +634,9 @@ class BookReader {
 
   async onZoomSettle(snap) {
     this.syncZoomUi(snap);
-    cancelAnimationFrame(this.previewRaf);
-    this.previewRaf = 0;
-    this.pendingPreviewSnap = null;
     this.liveGesture = false;
     this.lastLiveFrameAt = 0;
+    const previewActive = Boolean(this.zoomStageRect);
     this.zoomStageRect = null;
     if (this.s.mode !== 'paged' || !this.wrap?.isConnected) return;
     const room = this.paneRoom();
@@ -684,10 +652,7 @@ class BookReader {
     // Final layout at the exact target. After a live gesture this is already in place,
     // so skip redundant work; after a stretched fallback it reflows once.
     if (this.activeStage && this.geomState && this.chapterEl(this.ch)) {
-      const expectedTransform = snap.rendered === 1 ? '' : `scale(${snap.rendered})`;
-      const alreadyAtTarget = !this.activeSurface.classList.contains('is-zooming')
-        && Math.abs((this.renderedStageZoom || 1) - snap.rendered) < 1e-6
-        && this.activeSurface.style.transform === expectedTransform;
+      const alreadyAtTarget = !previewActive && this.renderedStageZoom === snap.rendered;
       if (!alreadyAtTarget) this.reflowInPlace(snap.rendered);
       this.afterMove({ preserveAnchor: true });
       return;
@@ -762,55 +727,54 @@ class BookReader {
       this.zoomCtrl.pinch(factor, point);
       return;
     }
-    const base = this.scrollZoomMotion?.target ?? this.scrollZoom;
-    const target = clamp(base * factor, SCROLL_MIN_ZOOM, SCROLL_MAX_ZOOM);
-    if (target === base) return;
-    const previous = this.scrollZoomMotion?.anchor;
-    const anchor = previous && Math.hypot(previous.x - point.x, previous.y - point.y) <= 4
-      ? previous : this.captureScrollZoomAnchor(point);
-    this.scrollZoomMotion = { pinch: true, target, anchor };
-    if (!this.scrollZoomRaf) this.scrollZoomRaf = requestAnimationFrame(this.animateScrollZoom);
-    clearTimeout(this.scrollPinchTimer);
-    this.scrollPinchTimer = setTimeout(() => this.finishScrollZoom(), 160);
+    this.scrollZoomTo((this.scrollZoomMotion?.target ?? this.scrollZoom) * factor, point, true);
   }
 
-  scrollZoomTo(target, point) {
+  scrollZoomTo(target, point, pinch = false) {
+    const previous = this.scrollZoomMotion;
     target = clamp(target, SCROLL_MIN_ZOOM, SCROLL_MAX_ZOOM);
-    if (Math.abs(target - (this.scrollZoomMotion?.target ?? this.scrollZoom)) < 0.001) return;
-    const anchor = this.captureScrollZoomAnchor(point);
+    if (Math.abs(target - (previous?.target ?? this.scrollZoom)) < 0.0001) return;
     clearTimeout(this.scrollPinchTimer);
-    cancelAnimationFrame(this.scrollZoomRaf);
-    this.scrollZoomRaf = 0;
-    this.scrollZoomMotion = null;
-    if (this.reducedMotionQuery?.matches) {
-      this.setScrollZoom(target, anchor);
-      return;
-    }
-    this.scrollZoomMotion = { target, from: this.scrollZoom, anchor, start: performance.now() };
-    this.scrollZoomRaf = requestAnimationFrame(this.animateScrollZoom);
+    clearTimeout(this.scrollSettleTimer);
+    clearTimeout(this.mt);
+    const samePoint = point && previous?.point
+      ? Math.hypot(previous.point.x - point.x, previous.point.y - point.y) <= 4
+      : !point && !previous?.point;
+    this.scrollZoomMotion = {
+      target, pinch, point, from: this.scrollZoom, requested: performance.now(),
+      anchor: samePoint ? previous?.anchor : null,
+    };
+    if (this.reducedMotionQuery?.matches) return this.finishScrollZoom();
+    if (!previous) this.scrollVp.style.willChange = 'transform';
+    if (!this.scrollZoomRaf) this.scrollZoomRaf = requestAnimationFrame(this.animateScrollZoom);
+    if (pinch) this.scrollPinchTimer = setTimeout(() => this.finishScrollZoom(), 160);
   }
 
-  animateScrollZoom = (now) => {
+  animateScrollZoom = now => {
     this.scrollZoomRaf = 0;
     const motion = this.scrollZoomMotion;
     if (!motion || !this.wrap.isConnected) return;
+    // Coalesce trackpad events in a frame. A pinch already supplies its own easing.
+    motion.anchor ??= this.captureScrollZoomAnchor(motion.point);
     if (motion.pinch) {
       this.setScrollZoom(motion.target, motion.anchor);
       return;
     }
+    motion.start ??= Math.max(motion.requested, now - 16);
     const progress = clamp((now - motion.start) / 150, 0, 1);
-    if (progress === 1) { this.finishScrollZoom(); return; }
-    const scale = easedZoom(motion.from, motion.target, progress);
-    this.setScrollZoom(scale, motion.anchor);
+    if (progress === 1) return this.finishScrollZoom();
+    this.setScrollZoom(easedZoom(motion.from, motion.target, progress), motion.anchor);
     this.scrollZoomRaf = requestAnimationFrame(this.animateScrollZoom);
   };
 
   captureScrollZoomAnchor(point) {
     const bounds = this.scrollBounds.getBoundingClientRect();
     const pane = this.pane.getBoundingClientRect();
-    const x = clamp(point?.x ?? pane.left + this.pane.clientWidth / 2, bounds.left, bounds.right);
+    const width = this.pane.clientWidth;
+    const x = clamp(point?.x ?? pane.left + width / 2, bounds.left, bounds.right);
     const y = clamp(point?.y ?? pane.top + this.pane.clientHeight / 2, bounds.top, bounds.bottom);
-    return { x, y, pageX: (x - bounds.left) / this.scrollZoom, pageY: (y - bounds.top) / this.scrollZoom };
+    return { width, x: x - pane.left, y: y - pane.top,
+      pageX: (x - bounds.left) / this.scrollZoom, pageY: (y - bounds.top) / this.scrollZoom };
   }
 
   finishScrollZoom() {
@@ -820,35 +784,28 @@ class BookReader {
     cancelAnimationFrame(this.scrollZoomRaf);
     this.scrollZoomRaf = 0;
     this.scrollZoomMotion = null;
-    this.setScrollZoom(motion.target, motion.anchor);
+    this.setScrollZoom(motion.target, motion.anchor ?? this.captureScrollZoomAnchor(motion.point));
+    this.scrollVp.style.willChange = '';
     this.zoomGroup?.refresh();
+    this.popZoomSync?.();
     if (this.s.mode === 'scroll') this.onScrollMode();
   }
 
   setScrollZoom(scale, anchor) {
     if (scale === this.scrollZoom || !this.wrap.isConnected || this.s.mode !== 'scroll') return;
     this.scrollZoom = scale;
-    this.zoomGroup?.refresh();
+    // The frame is centered until it fills the pane. Compute its inset without
+    // forcing a layout read or accumulating rounded scroll deltas on each frame.
+    const inset = Math.max(0, (anchor.width - this.vpW * scale) / 2);
     this.updatePageBounds();
-    const bounds = this.scrollBounds.getBoundingClientRect();
-    this.pane.scrollLeft += bounds.left + anchor.pageX * scale - anchor.x;
-    this.pane.scrollTop += bounds.top + anchor.pageY * scale - anchor.y;
-    this.popZoomSync?.();
-    this.renderBookInfoPop();
+    this.pane.scrollTo({ left: inset + anchor.pageX * scale - anchor.x,
+      top: anchor.pageY * scale - anchor.y, behavior: 'instant' });
+    this.zoomGroup?.refresh();
   }
 
   updatePageBounds() {
     if (this.s.mode !== 'scroll') return;
     const scale = this.scrollZoom;
-    if (Math.abs(scale - 1) < 0.001) {
-      this.scrollBounds.classList.remove('is-scaled');
-      this.scrollBounds.style.width = '';
-      this.scrollBounds.style.height = '';
-      this.scrollVp.style.transform = '';
-      return;
-    }
-    this.vpH = this.scrollVp.offsetHeight;
-    this.scrollBounds.classList.add('is-scaled');
     this.scrollBounds.style.width = this.vpW * scale + 'px';
     this.scrollBounds.style.height = this.vpH * scale + 'px';
     this.scrollVp.style.transform = 'scale(' + scale + ')';
@@ -891,6 +848,13 @@ class BookReader {
 
   async setS(patch) {
     if (this.s.mode === 'scroll') this.finishScrollZoom();
+    if ('mode' in patch && patch.mode !== this.s.mode) {
+      this.zoomCtrl?.flushSettle();
+      clearTimeout(this.mt);
+      clearTimeout(this.scrollSettleTimer);
+      cancelAnimationFrame(this.sraf);
+      if (this.s.mode === 'scroll') this.readingAnchor = this.captureReadingAnchor();
+    }
     Object.assign(this.s, patch);
     if ('marginX' in patch) this.s.margin = this.s.marginX;
     // Text settings change how heavy a chapter is to lay out; re-measure on the next zoom.
@@ -1064,9 +1028,6 @@ class BookReader {
 
   applyFixedChapterScale(zoom) {
     if (!this.activeStage || !this.activeSurface) return;
-    cancelAnimationFrame(this.previewRaf);
-    this.previewRaf = 0;
-    this.pendingPreviewSnap = null;
     this.zoomStageRect = null;
     this.renderedStageZoom = zoom;
     const vpDim = this.chapterViewport(this.ch);
@@ -1125,9 +1086,6 @@ class BookReader {
     staged.vp.scrollLeft = spreadIdx * geom.spreadStep;
 
     // Atomic swap: keep old stage visible until the new layout is completely ready
-    cancelAnimationFrame(this.previewRaf);
-    this.previewRaf = 0;
-    this.pendingPreviewSnap = null;
     this.zoomStageRect = null;
 
     const prevStage = this.activeStage;
@@ -1208,9 +1166,6 @@ class BookReader {
         await this.imagesReady(staged.content, 250);
         this.decodedChapters.add(ch);
       }
-      cancelAnimationFrame(this.previewRaf);
-      this.previewRaf = 0;
-      this.pendingPreviewSnap = null;
       this.zoomStageRect = null;
       const prevStage = this.activeStage;
       staged.stage.classList.remove('is-staging');
@@ -1234,19 +1189,57 @@ class BookReader {
     const anchor = opts.anchorObj || normalizeAnchor({ ch, off: opts.off || 0 }, ch);
     await this.commitPagedLayout(anchor, this.zoomCtrl.rendered, null, opts.page ?? null);
   }
-  async renderScroll() {
-    if (this.scrollContent.dataset.all === '1') { this.placeViewport(); return; }
+  mountScrollChapter(index) {
+    const slot = this.scrollChapters[index];
+    if (!slot || slot.hasChildNodes()) return;
+    this.chapterObserver.unobserve(slot);
+    const chapter = this.makeChapter(index);
+    slot.replaceChildren(...chapter.childNodes);
+    slot.style.removeProperty('block-size');
+    // Keep its measured height stable when the user scrolls away.
+    slot.style.contain = 'layout style';
+  }
+
+  async renderScroll(ch) {
+    if (this.scrollContent.dataset.all === '1') {
+      if (this.pubCss.textContent !== this.scrollCss) this.pubCss.textContent = this.scrollCss;
+      this.mountScrollChapter(ch);
+      this.placeViewport();
+      return;
+    }
     this.scrollContent.innerHTML = '';
     const frag = document.createDocumentFragment();
     const chEls = [];
     this.book.chapters.forEach((_, i) => {
-      const el = this.makeChapter(i);
+      // Reserve space without cloning or styling the entire book on a mode switch.
+      const el = h('div', { class: 'bk-ch', 'data-ch': i });
+      const estimate = Math.max(4, Math.ceil(this.lens[i] / 65)) + 'lh';
+      el.style.blockSize = estimate;
       chEls.push(el);
       frag.append(el, h('hr', { style: 'margin:3em auto;width:30%;border:0;border-top:1px solid var(--line)' }));
     });
     this.scrollChapters = chEls;
+    this.chapterObserver = new IntersectionObserver(entries => {
+      if (this.s.mode !== 'scroll') return;
+      const incoming = entries.filter(entry => entry.isIntersecting && !entry.target.hasChildNodes());
+      if (!incoming.length) return;
+      // Replacing an estimate above the viewport must not move the text in view.
+      const index = this.scrollChapterAt(this.pane.getBoundingClientRect().top + 1);
+      const anchor = chEls[index];
+      const before = anchor.getBoundingClientRect().top;
+      for (const entry of incoming) this.mountScrollChapter(Number(entry.target.dataset.ch));
+      const shift = anchor.getBoundingClientRect().top - before;
+      if (shift) {
+        this.vpH = this.scrollVp.offsetHeight;
+        this.updatePageBounds();
+        this.pane.scrollTop += shift;
+        if (this.scrollZoomMotion?.anchor) this.scrollZoomMotion.anchor.pageY += shift / this.scrollZoom;
+      }
+    }, { root: this.pane, rootMargin: '1600px 0px' });
+    for (const slot of chEls) this.chapterObserver.observe(slot);
+    this.mountScrollChapter(ch);
     this.scrollContent.append(frag); this.scrollContent.dataset.all = '1';
-    this.pubCss.textContent = [...new Set(this.book.chapters.map((c) => c.css || ''))].join('\n');
+    this.pubCss.textContent = this.scrollCss = [...new Set(this.book.chapters.map((c) => c.css || ''))].join('\n');
     this.placeViewport();
   }
   imagesReady(root, timeoutMs = 1500) {
@@ -1262,7 +1255,7 @@ class BookReader {
 
     ch = clamp(ch, 0, this.book.chapters.length - 1);
     if (this.s.mode === 'scroll') {
-      await this.renderScroll();
+      await this.renderScroll(ch);
       this.ch = ch;
       if (opts.anchor) { const el = this.scrollContent.querySelector('#' + CSS.escape(opts.anchor)); if (el) { el.scrollIntoView({ block: 'start', inline: 'nearest' }); this.pane.scrollTop -= 20; } }
       else if (opts.off != null) this.scrollToOffset(ch, opts.off);
@@ -1439,6 +1432,15 @@ class BookReader {
     const r = range.getClientRects()[0] || range.startContainer?.parentElement?.getBoundingClientRect();
     if (r && (r.width || r.height)) this.pane.scrollTop += r.top - paneTop - 40;
   }
+  scrollChapterAt(top) {
+    let lo = 0, hi = this.scrollChapters.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (this.scrollChapters[mid].getBoundingClientRect().bottom > top) hi = mid;
+      else lo = mid + 1;
+    }
+    return lo;
+  }
   onScrollMode() {
     if (this.scrollZoomMotion) return;
     cancelAnimationFrame(this.sraf);
@@ -1447,13 +1449,7 @@ class BookReader {
       const top = this.pane.getBoundingClientRect().top + 60;
       const list = this.scrollChapters;
       if (list?.length) {
-        let lo = 0, hi = list.length - 1, found = 0;
-        while (lo <= hi) {
-          const mid = (lo + hi) >> 1;
-          const b = list[mid].getBoundingClientRect();
-          if (b.bottom > top) { found = mid; hi = mid - 1; }
-          else lo = mid + 1;
-        }
+        const found = this.scrollChapterAt(top);
         this.ch = found;
         const chEl = list[found];
         const cr = chEl.getBoundingClientRect();
@@ -1462,11 +1458,7 @@ class BookReader {
         const stats = estimateBookPageStats(this.lens, found, { mode: 'scroll', off: estOff });
         if (this.pageBtn) this.pageBtn.textContent = `${stats.currentPage} / ${stats.totalPages}`;
         const chTitle = this.tocTitleFor(found);
-        const centerState = resolveBookHeaderCenter({
-          toc: this.book.toc, ch: found, chapterTitle: chTitle, author: this.book.author, chapterCount: this.book.chapters.length,
-        });
-        if (this.centerLbl) setSmoothText(this.centerLbl, centerState.text);
-        setSmoothText(this.headR, centerState.kind === 'chapter' ? centerState.text : (chTitle || ''));
+        this.showChapterTitle(chTitle);
       }
       clearTimeout(this.scrollSettleTimer);
       this.scrollSettleTimer = setTimeout(() => { this.scrollSettleTimer = 0; this.afterMove(); }, 180);
@@ -1525,9 +1517,6 @@ class BookReader {
     const chWords = Math.max(1, Math.round(chLen / 5.5));
     const chMins = Math.max(1, Math.round(chWords / 230));
     const totalCh = this.book?.chapters?.length || 1;
-    const zoomPct = this.s.mode === 'paged'
-      ? (this.zoomCtrl?.snapshot().displayPercent || '100%')
-      : Math.round((this.scrollZoom || 1) * 100) + '%';
     const pageSummary = stats.currentEndPage > stats.currentPage
       ? `Pages ${stats.currentPage}–${stats.currentEndPage} of ${stats.totalPages}`
       : `Page ${stats.currentPage} of ${stats.totalPages}`;
@@ -1538,27 +1527,20 @@ class BookReader {
       h('div', { class: 'dock-info-row' }, h('span', {}, pageSummary), h('b', {}, `${(frac * 100).toFixed(1)}% read`)),
       h('div', { class: 'dock-info-row' }, h('span', {}, pageLabel), h('b', {}, `Ch. ends p. ${stats.chapterEndPage}`)),
       h('div', { class: 'dock-info-row' }, h('span', {}, timeLeftLabel), h('b', {}, `Ch ${pos.ch + 1}/${totalCh}`)),
-      h('div', { class: 'dock-info-row' }, h('span', {}, `~${chWords.toLocaleString()} words (~${chMins} min)`), h('b', {}, `Zoom ${zoomPct}`)),
+      h('div', { class: 'dock-info-row' }, h('span', {}, `~${chWords.toLocaleString()} words (~${chMins} min)`)),
     ];
   }
   renderBookInfoPop() {
     if (!this.lastMoveInfo) return;
-    const { pos, chTitle } = this.lastMoveInfo;
-    const centerState = resolveBookHeaderCenter({
-      toc: this.book.toc,
-      ch: pos.ch,
-      chapterTitle: chTitle,
-      author: this.book.author,
-      chapterCount: this.book.chapters.length,
-    });
-    if (this.centerLbl) {
-      setSmoothText(this.centerLbl, centerState.text);
-      if (centerState.text) this.centerLbl.title = centerState.text;
-      else this.centerLbl.removeAttribute('title');
-    }
+    this.showChapterTitle(this.lastMoveInfo.chTitle);
     this.headL.textContent = this.book?.title || this.ctx.name.replace(/\.[^.]+$/, '');
-    setSmoothText(this.headR, centerState.kind === 'chapter' ? centerState.text : (chTitle || ''));
     this.headerHoverCard?.refresh();
+  }
+  showChapterTitle(chapter) {
+    const label = (chapter || '').trim();
+    const subtitle = label === this.ui.title.textContent.trim() ? '' : label;
+    this.ctx.setSubtitle(subtitle);
+    setSmoothText(this.headR, subtitle);
   }
   syncSidebarChapter(ch) {
     if (this.sbTab !== 'toc') return;
@@ -1769,8 +1751,15 @@ class BookReader {
     if (!items.length) { if (this.ch < this.book.chapters.length - 1) { await this.goTo(this.ch + 1); return this.listen(undefined, startPaused); } return; }
     TTS.play(items, {
       label: this.tocTitleFor(this.ch),
+      source: it => it.el.isConnected ? it.el : this.content.querySelector('[data-bk-block="' + it.block + '"]'),
       startPaused,
+      onWord: word => {
+        if (this.s.mode !== 'paged') return;
+        const page = this.pageForElement(word), cols = this.cols || 1;
+        if (Math.floor(page / cols) !== Math.floor(this.page / cols)) this.showPage(page);
+      },
       onItem: (it) => {
+        if (this.s.mode === 'paged' && globalThis.CSS?.highlights) return;
         const el = it.el.isConnected ? it.el : (it.block != null ? this.content.querySelector(`[data-bk-block="${it.block}"]`) : null);
         if (!el) return;
         if (this.s.mode === 'paged') { const p = this.pageForElement(el); if (Math.floor(p / (this.cols || 1)) !== Math.floor(this.page / (this.cols || 1))) this.showPage(p); }
@@ -2092,7 +2081,7 @@ class BookReader {
         type: 'button',
         role: 'radio',
         'aria-checked': 'false',
-        title: opt.id === 'adaptive' ? 'Auto (matches theme)' : opt.label,
+        title: opt.id === 'adaptive' ? 'Follow system appearance with white pages' : opt.label,
         onclick: async () => {
           const p = window.InkChrome?.setPageTheme?.(opt.id);
           syncUi();
@@ -2453,15 +2442,13 @@ class BookReader {
     clearTimeout(this.mt);
     clearTimeout(this.svt);
     cancelAnimationFrame(this.rt);
-    cancelAnimationFrame(this.previewRaf);
-    this.previewRaf = 0;
-    this.pendingPreviewSnap = null;
     this.zoomStageRect = null;
     this.lastLiveFrameAt = 0;
     this.clearZoomMotion();
     this.paginationSession?.destroy();
     this.workerClient?.terminate();
     this.references?.destroy();
+    this.chapterObserver?.disconnect();
     this.pageResize?.disconnect();
     try {
       if (this.s.mode === 'paged') {

@@ -3,7 +3,6 @@
 #include "../kodabra-thumb/zip_reader.h"
 
 #include <windows.h>
-#include <emptyvc.h>
 #include <knownfolders.h>
 #include <shlobj.h>
 #include <shobjidl.h>
@@ -213,6 +212,8 @@ size_t SkipJsonWhitespace(const std::string& json, size_t pos) {
   return pos;
 }
 
+constexpr wchar_t kReleaseId[] = L"kopjaffblkknejhndkchpjnlgedfkdac";
+
 bool IsKodabraExtensionDir(const fs::path& ext_dir) {
   std::error_code ec;
   if (!fs::is_directory(ext_dir, ec)) return false;
@@ -253,6 +254,8 @@ std::wstring FindKodabraInPrefFile(const fs::path& pref_file, const std::wstring
                   std::string ext_path_utf8 = ParseJsonString(slice, p_val);
                   if (!ext_path_utf8.empty()) {
                     fs::path ext_dir = fs::path(Utf8ToWide(ext_path_utf8));
+                    if (ext_dir.is_relative())
+                      ext_dir = pref_file.parent_path() / L"Extensions" / ext_dir;
                     if (!hint_utf8.empty() && cand_id == hint_utf8 && IsKodabraExtensionDir(ext_dir)) {
                       return Utf8ToWide(cand_id);
                     }
@@ -282,6 +285,10 @@ std::wstring FindExtensionInUserDirs(const std::vector<fs::path>& user_dirs, con
       if (entry.is_directory(ec)) probe_dirs.push_back(entry.path());
     }
     for (const fs::path& dir : probe_dirs) {
+      // Packed builds live in version subdirectories, even before Preferences is flushed.
+      for (const auto& version : fs::directory_iterator(dir / L"Extensions" / kReleaseId, ec)) {
+        if (IsKodabraExtensionDir(version.path())) return kReleaseId;
+      }
       for (const wchar_t* fname : { L"Secure Preferences", L"Preferences" }) {
         fs::path pf = dir / fname;
         if (fs::is_regular_file(pf, ec)) {
@@ -391,43 +398,9 @@ void ClearMuiCacheEntries() {
   RegCloseKey(hk);
 }
 
-void PurgeWindowsThumbnailCache() {
-  HRESULT co_hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-  bool need_uninit = SUCCEEDED(co_hr);
-  if (co_hr == S_OK || co_hr == S_FALSE || co_hr == RPC_E_CHANGED_MODE) {
-    constexpr CLSID kClsidThumbCache = {
-        0x889900c3, 0x59f3, 0x4c2f, {0xae, 0x21, 0xa4, 0x09, 0xea, 0x01, 0xe6, 0x05}};
-    HKEY hk = nullptr;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
-                      L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VolumeCaches\\Thumbnail Cache",
-                      0, KEY_READ, &hk) == ERROR_SUCCESS && hk) {
-      IEmptyVolumeCache2* cache = nullptr;
-      if (SUCCEEDED(CoCreateInstance(kClsidThumbCache, nullptr, CLSCTX_INPROC_SERVER,
-                                     IID_IEmptyVolumeCache2, reinterpret_cast<void**>(&cache))) && cache) {
-        LPWSTR disp_name = nullptr;
-        LPWSTR desc = nullptr;
-        LPWSTR btn_text = nullptr;
-        DWORD flags = EVCF_ENABLEBYDEFAULT | EVCF_OUTOFDISKSPACE;
-        if (SUCCEEDED(cache->InitializeEx(hk, L"C:\\", nullptr, &disp_name, &desc, &btn_text, &flags))) {
-          DWORDLONG space_used = 0;
-          cache->GetSpaceUsed(&space_used, nullptr);
-          cache->Purge(space_used > 0 ? space_used : static_cast<DWORDLONG>(-1), nullptr);
-          DWORD pdw_flags = 0;
-          cache->Deactivate(&pdw_flags);
-        }
-        if (disp_name) CoTaskMemFree(disp_name);
-        if (desc) CoTaskMemFree(desc);
-        if (btn_text) CoTaskMemFree(btn_text);
-        cache->Release();
-      }
-      RegCloseKey(hk);
-    }
-  }
-  if (need_uninit) CoUninitialize();
-}
-
 void NotifyShellAndRefreshIcons() {
-  PurgeWindowsThumbnailCache();
+  // Keep the user's system-wide cache intact. Explorer rechecks associations
+  // and kodabra-open warms individual covers as documents are opened.
   SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
 }
 
@@ -742,12 +715,14 @@ OperationResult InstallCompanion(const BrowserInfo* chosen_browser,
                         "  \"path\": \"" + JsonEscapeUtf8(WideToUtf8(open_exe.wstring())) + "\",\n"
                         "  \"type\": \"stdio\",\n"
                         "  \"allowed_origins\": [";
-  if (!ext_id.empty()) {
-    nh_json += "\n    \"chrome-extension://" + JsonEscapeUtf8(WideToUtf8(ext_id)) + "/\"\n  ";
-  }
+  nh_json += "\n    \"chrome-extension://" + WideToUtf8(kReleaseId) + "/\"";
+  if (ext_id != kReleaseId && IsExtensionId(WideToUtf8(ext_id)))
+    nh_json += ",\n    \"chrome-extension://" + WideToUtf8(ext_id) + "/\"";
+  nh_json += "\n  ";
   nh_json += "]\n}\n";
   fs::path nh_path = install_dir / L"native-host.json";
-  WriteBytesToFile(nh_path, reinterpret_cast<const uint8_t*>(nh_json.data()), nh_json.size());
+  if (!WriteBytesToFile(nh_path, reinterpret_cast<const uint8_t*>(nh_json.data()), nh_json.size()))
+    return { false, L"Could not save the browser connection settings." };
 
   report(64, L"Registering COM thumbnail provider and file associations…");
   std::wstring app_icon = (icons_dir / L"kodabra.ico").wstring() + L",0";
@@ -794,8 +769,8 @@ OperationResult InstallCompanion(const BrowserInfo* chosen_browser,
     RegSetSz(HKEY_CURRENT_USER, pkey + L"\\shell\\open", L"Icon", app_icon);
     RegSetSz(HKEY_CURRENT_USER, pkey + L"\\shell\\open\\command", nullptr, open_cmd);
     if (f.thumb) {
-      // Cutoff 2 is 48 logical pixels, the Medium Icons size in Explorer.
-      RegSetDword(HKEY_CURRENT_USER, pkey, L"ThumbnailCutoff", 2);
+      // Allow 32 logical pixel Home/Recent previews. Small and Details retain file icons.
+      RegSetDword(HKEY_CURRENT_USER, pkey, L"ThumbnailCutoff", 0);
       RegSetSz(HKEY_CURRENT_USER, pkey + L"\\ShellEx\\" + kThumbGuid, nullptr, kClsidThumb);
     }
 

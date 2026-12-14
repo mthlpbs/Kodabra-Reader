@@ -1818,6 +1818,46 @@ fn run_native_messaging_host() {
     process_native_stream(&mut r, &mut w, &cfg, spawn_detached_uninstall);
 }
 
+// Warm the shared shell thumbnail cache off the browser handoff path. Home
+// can then display the preview even when it only asks for cached images.
+fn warm_recent_thumbnails(paths: Vec<PathBuf>) {
+    use std::os::windows::ffi::OsStrExt;
+    #[repr(C)]
+    struct Size { cx: i32, cy: i32 }
+    #[repr(C)]
+    struct ImageFactoryVtbl {
+        unknown: IUnknownVtbl,
+        get_image: unsafe extern "system" fn(*mut c_void, Size, u32, *mut *mut c_void) -> i32,
+    }
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn DeleteObject(obj: *mut c_void) -> i32;
+    }
+    const IID_IMAGE_FACTORY: Guid = Guid {
+        data1: 0xbcc18b79, data2: 0xba16, data3: 0x442f,
+        data4: [0x80, 0xc4, 0x8a, 0x59, 0xc3, 0x0c, 0x46, 0x3b],
+    };
+    const SIIGBF_THUMBNAILONLY: u32 = 0x8;
+    let _com = ComGuard::init_sta();
+    if !_com.should_uninit { return; }
+    for path in paths {
+        let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+        if !matches!(ext.as_str(), "pdf" | "epub" | "mobi" | "prc" | "azw" |
+            "fb2" | "fbz" | "cbz" | "cbr" | "cb7") { continue; }
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut factory = null_mut();
+        unsafe {
+            if SHCreateItemFromParsingName(wide.as_ptr(), null_mut(), &IID_IMAGE_FACTORY, &mut factory) < 0
+                || factory.is_null() { continue; }
+            let methods = &**(factory as *const *const ImageFactoryVtbl);
+            let mut bitmap = null_mut();
+            (methods.get_image)(factory, Size { cx: 48, cy: 48 }, SIIGBF_THUMBNAILONLY, &mut bitmap);
+            if !bitmap.is_null() { DeleteObject(bitmap); }
+            (methods.unknown.release)(factory);
+        }
+    }
+}
+
 fn main() {
     let raw_args: Vec<String> = env::args().skip(1).collect();
     if raw_args.iter().any(|a| a == "--native-host")
@@ -1886,6 +1926,11 @@ fn main() {
             "Could not launch your configured browser for Kodabra Reader.\n\nMake sure the browser is installed, or run Kodabra Reader Setup to choose another browser.",
         );
         return;
+    }
+
+    if !verify_open && !state.targets.is_empty() {
+        let paths = state.targets.iter().take(16).map(|target| target.abs_path.clone()).collect();
+        let _ = thread::Builder::new().name("recent-covers".into()).spawn(move || warm_recent_thumbnails(paths));
     }
 
     if verify_open {

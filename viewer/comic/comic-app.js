@@ -1,6 +1,8 @@
+import { copyReaderArea } from '../pdf/pdf-image-copy.js';
+import { comicTranslation } from './comic-translation.js';
 import { wheelZoom, easedZoom } from '../zoom/gesture.js';
 // Comic reader: CBZ (JSZip), CBR / CB7 (libarchive.js WebAssembly)
-import { zoomControls, $, $$, h, ib, clamp, toast, showMenu, Library, kvGet, kvSet, startLens } from '../util.js';
+import { selectionMenu, zoomControls, $, $$, h, ib, clamp, toast, showMenu, Library, kvGet, kvSet, startLens } from '../util.js';
 import { findVisiblePageIndex, computeSlotWindow, computeStripScrollLeft } from './comic-scroll.js';
 
 const IMG = /\.(jpe?g|png|gif|webp|avif|bmp)$/i;
@@ -164,6 +166,8 @@ class Comic {
     if (sbBtn) sbBtn.hidden = true;
     this.stripBtn = ib('grid', 'Toggle page strip', () => this.set({ strip: !this.s.strip }));
     const downloadActions = this.ctx.downloadButton ? [this.ctx.downloadButton] : [];
+    this.translation = comicTranslation(this);
+    center.append(h('span',{class:'sep'}),this.translation.button);
     right.append(ib('lens', 'Text recognition via Google Lens', () => startLens()), this.stripBtn, ...downloadActions, h('span', { class: 'sep' }));
 
     // Downscaled concurrency-limited thumbnails
@@ -186,7 +190,12 @@ class Comic {
     this.strip.append(thumbFrag);
     for (const btn of this.thumbs) this.thumbIO.observe(btn);
 
+    this.wrapEl.addEventListener('pointerdown', e => {
+      if (e.button !== 0 || e.pointerType !== 'mouse' || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      if (e.target.closest('img[data-comic-page], .comic-pages, .comic-v-slot')) copyReaderArea(null, e);
+    });
     this.wrapEl.addEventListener('click', (e) => {
+      if (!getSelection().isCollapsed && this.wrapEl.contains(getSelection().anchorNode)) return;
       // A second click after dismissing the strip must not turn a page.
       if (e.detail > 1 && this.dismissedStrip) return;
       this.dismissedStrip = this.s.strip;
@@ -214,9 +223,17 @@ class Comic {
     this.wrapEl.addEventListener('scroll', () => { if (this.s.mode === 'vertical') this.trackVertical(); }, { passive: true });
     this.wrapEl.addEventListener('contextmenu', (e) => {
       e.preventDefault();
+      const sel=getSelection();
+      if(sel.toString().trim() && sel.rangeCount && this.wrapEl.contains(sel.anchorNode)){
+        showMenu(e.clientX,e.clientY,selectionMenu(sel.toString().trim(),sel.getRangeAt(0).getBoundingClientRect()));
+        return;
+      }
+      const index = Number(e.target.closest('[data-comic-page]')?.dataset.comicPage ?? this.i);
       showMenu(e.clientX, e.clientY, [
-        { icon: 'download', label: 'Save this page image', run: async () => { const a = h('a', { href: await this.url(this.i), download: this.pages[this.i].name.split('/').pop() }); a.click(); } },
-        { icon: 'copy', label: 'Copy page image', run: async () => { try { const b = await this.pages[this.i].get(); const png = await toPng(b); await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]); toast('Copied'); } catch { toast('Copy failed', 'err'); } } },
+        ...this.translation.menu(index,e.target.closest('.comic-balloon')), '-',
+        { icon: 'area-copy', label: 'Copy rectangular area', run: () => copyReaderArea(null) },
+        { icon: 'download', label: 'Save this page image', run: async () => { const a = h('a', { href: await this.url(index), download: this.pages[index].name.split('/').pop() }); a.click(); } },
+        { icon: 'copy', label: 'Copy page image', run: async () => { try { const b = await this.pages[index].get(); const png = await toPng(b); await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]); toast('Copied'); } catch { toast('Copy failed', 'err'); } } },
         '-', { icon: 'book', label: this.s.coverAlone ? 'Pair pages from page 1' : 'Show cover alone', run: () => this.set({ coverAlone: !this.s.coverAlone }) },
       ]);
     });
@@ -292,7 +309,7 @@ class Comic {
     if ('fit' in p || 'mode' in p) this.zoom = 1;
     this.zoomGroup?.refresh();
     this.syncControls();
-    this.show(this.i, true);
+    await this.show(this.i, true);
   }
 
   zoomTo(value, x, y, continuous = false) {
@@ -413,9 +430,11 @@ class Comic {
           this.pagesEl.style.setProperty('--comic-ratio', String(ratio));
         }
       }
+      im.dataset.comicPage=k;
       slot.append(im);
       slot.classList.add('has-img');
       im.classList.add('loaded');
+      this.translation.sync();
     } catch { /* keep slot ratio */ }
   }
 
@@ -504,7 +523,7 @@ class Comic {
     const urls = await Promise.all(idx.map((k) => this.url(k)));
     if (showToken !== this.showToken) return;
     const imgs = urls.map((u, j) => {
-      const im = h('img', { src: u, decoding: 'async', draggable: 'false', alt: `Page ${idx[j] + 1}` });
+      const im = h('img', { 'data-comic-page':idx[j], src: u, decoding: 'async', draggable: 'false', alt: `Page ${idx[j] + 1}` });
       return im;
     });
     await Promise.all(imgs.map((im) => im.decode().catch(() => {})));
@@ -533,7 +552,12 @@ class Comic {
     cancelAnimationFrame(this.vr);
     this.vr = requestAnimationFrame(() => {
       if (this.s.mode !== 'vertical' || !this.vSlots.length) return;
-      const k = findVisiblePageIndex(this.vSlots, this.wrapEl.scrollTop + 80);
+      // Follow the page at the reading midpoint, even when the final page
+      // is too short to reach the top of the viewport.
+      const { scrollTop, clientHeight, scrollHeight } = this.wrapEl;
+      const atEnd = scrollTop > 0 && scrollTop + clientHeight >= scrollHeight - 1;
+      const k = atEnd ? this.vSlots.length - 1 :
+        findVisiblePageIndex(this.vSlots, scrollTop + clientHeight / 2);
       if (k >= 0 && k !== this.i) {
         this.i = k;
         this.evictDistantVerticalSlots(k);
@@ -560,6 +584,7 @@ class Comic {
   }
 
   updateStatus({ fromScroll = false } = {}) {
+    this.translation?.sync();
     const vertical = this.s.mode === 'vertical';
     const last = vertical ? this.i : this.i + this.shown - 1;
     this.lbl.textContent = this.shown > 1 && !vertical ? `${this.i + 1}–${last + 1} / ${this.pages.length}` : `${this.i + 1} / ${this.pages.length}`;
@@ -598,6 +623,7 @@ class Comic {
   onResize() {}
 
   async destroy() {
+    this.translation?.destroy();
     this.cancelZoom();
     const sbBtn = $('#btn-sidebar');
     if (sbBtn) sbBtn.hidden = false;

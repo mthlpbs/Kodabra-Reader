@@ -1,54 +1,185 @@
-# kodabra Reader — PDF Editor & eBook Reader (Chrome / Dia / Edge extension, Manifest V3)
+<div align="center">
+  <img src="icons/icon128.png" width="76" alt="">
+  <h1>Kodabra Reader</h1>
+  <p><strong>Read a book. Mark up a paper. Turn the useful parts into notes.</strong></p>
+  <p>A PDF editor, ebook and comic reader, and Markdown workspace for Chromium browsers.</p>
+  <p><a href="https://github.com/mthlpbs/Kodabra-Reader/releases"><strong>Download from GitHub Releases ↗</strong></a> · <a href="#installation">Install</a> · <a href="#shortcuts">Shortcuts</a> · <a href="LICENSE">MIT license</a></p>
+</div>
 
-## Install (2 minutes)
-1. **Download the bundled libraries** (Manifest V3 forbids loading code from the internet, so they must sit inside the folder):
-   - Windows: right-click `setup.ps1` → *Run with PowerShell*  (or `powershell -ExecutionPolicy Bypass -File .\setup.ps1`)
-   - macOS / Linux: `sh setup.sh`
-2. Open `chrome://extensions` (Dia: `dia://extensions`, Edge: `edge://extensions`) → turn on **Developer mode** → **Load unpacked** → pick this folder.
-3. Optional: in the extension's **Details**, enable **Allow access to file URLs** so local `file://` PDFs/books open in kodabra automatically.
+![Kodabra Library showing twelve illustrated field guides, reading history and the Merge PDFs and Split PDF tools](docs/images/library.png)
 
-Libraries fetched by setup: pdf.js 4.10.38 (rendering/text), pdf-lib 1.17.1 (saving edits), Tesseract.js 6.0.1 (offline English text recognition), JSZip 3.10.1 (EPUB/CBZ/FB2.zip), libarchive.js 2.0.2 (CBR/CB7). MOBI, FB2 and TXT are parsed by kodabra's own code.
+**Try this with a research paper.** Open a PDF, drag a box around a table and choose **Copy area as → Markdown table**. Open **New Markdown** from Home, paste the table and click the eye icon to see it rendered alongside your notes.
 
-## Features
-**On any web page** – select text → floating toolbar *or* right-click → **kodabra ▸ Read aloud / Dictionary / Translate (Google)**. The card shows Google web-translate results (auto-detect, 80+ languages, transliteration, alternatives), a dictionary (phonetics, audio, definitions, examples, synonyms) and lets you listen to source or translation.
+[Library](#library) · [PDF](#pdf) · [Books](#books) · [Comics](#comics) · [Markdown](#markdown) · [Copy and OCR](#copy-and-ocr) · [Web and audio](#web-and-audio) · [Windows](#windows-companion)
 
-**PDF editor**
-- **Citations and cross-references** – click reference text in Select Text mode to preview bibliography entries or jump to figures, tables, captions, sections, and footnotes. The return capsule takes you back to your reading position and dismisses itself four pages from the destination
-- Fast lazy rendering, fit width/page/auto zoom, Ctrl+wheel zoom, two-page view, night mode, presentation-friendly fullscreen
-- Thumbnails (drag to reorder, multi-select, rotate, delete, extract), outline/bookmarks, full-text search with hit highlighting, clickable links
-- Annotate: highlight / underline / strikethrough text, freehand pen, rectangle, ellipse, line, arrow, text boxes (fonts, size, bold/italic), sticky-note comments, images, **signatures** (draw / type / upload, saved for reuse), **stamps**, whiteout/redact, eraser
-- **Edit** – press **E** and click a paragraph or diagram label to edit it. The reader recognizes outlined English labels offline. Right-click a graphic to change its properties or use **Replace flattened label…** to replace a label manually
-- **Copy graphics and tables** – box-select vector shapes in Edit or Select Text mode, or click a ruled table border to select the whole table. Right-click to copy the selection or page as SVG, PNG, AVIF, JPEG XL, or WebP. Tables can also be copied as Markdown. In Edit, drag a table's outer handles to resize its grid and contents together
-  - PNG is also available to paste targets that lack support for the selected raster format. The exact AVIF, JPEG XL, or WebP is included as clipboard data. Whole-page SVG wraps the rendered page in an SVG image
-- Fill **PDF forms** (text, checkbox, radio, dropdown) and optionally flatten
-- Pages: insert blank, merge/insert other PDFs (or drag-drop a PDF onto the viewer), rotate, delete, reorder, extract
-- Undo/redo (Ctrl+Z / Ctrl+Y), unsaved edits auto-kept as a draft, **Save** (Ctrl+S) writes a real PDF via pdf-lib, Print (Ctrl+P), export notes to Markdown
-- Read aloud from any page with auto page-follow
+## Installation
 
-**eBook reader (EPUB, MOBI/PRC, FB2/FB2.zip, TXT/MD)**
-- Paged (1 or 2 columns) or continuous-scroll layout, themes (light/sepia/dark/black), 8 fonts, size, line spacing, margins, justify/left, indented paragraphs, publisher styles toggle
-- Table of contents, bookmarks, multi-color highlights & underlines with notes, export highlights, full-book search, footnote pop-ups, progress slider, time-left estimate, remembers your position
-- **Listen** mode: reads paragraph by paragraph with live highlighting, turns pages and continues to the next chapter
-- Keyboard, mouse-wheel, swipe and click-zone navigation
+1. Go to **[Releases](https://github.com/mthlpbs/Kodabra-Reader/releases)** and choose the versioned **KodabraReader** ZIP under **Assets**. Extract it to a permanent folder. The release ZIP includes the runtime libraries.
+2. Open the extensions page in your browser. Use `chrome://extensions` in Chrome, `edge://extensions` in Edge or `dia://extensions` in Dia. Enable **Developer mode**, choose **Load unpacked** and select the folder containing `manifest.json`.
+3. In the setup guide, choose a theme and decide whether Kodabra should open supported web links and local files automatically. Both switches start on and work independently.
+4. For local file links, open **Connect your files → Open extension details** and enable **Allow access to file URLs**. Kodabra returns to the same setup step. Choose **Open library** to finish.
 
-**Comics (CBZ, CBR, CB7)** – single, two-page spread (cover alone, wide-spread detection) and vertical webtoon mode, fit height/width/original, Ctrl+wheel zoom, right-to-left manga mode, page strip, save/copy page.
+The extension targets Chromium 120 or newer. A signed CRX is also available in builds for browsers that permit direct installation. To revisit the guide, open **Settings → General → Setup guide**.
 
-**Library** – recently opened files with covers and progress; reopen with one click.
+<details>
+<summary><strong>See the first-run guide</strong></summary>
+
+![The setup guide with a book preview, six theme choices, automatic opening switches and optional reading breaks](docs/images/setup.png)
+
+</details>
+
+<details>
+<summary><strong>Install from source or build a release</strong></summary>
+
+If a packaged release is unavailable, use a checkout of this repository. From the project root, run `.\setup.ps1` in PowerShell or `sh setup.sh` on macOS or Linux to fetch the reader dependencies. Load the project folder using step 2 above. Keep the bundled assets in `lib/` alongside the source.
+
+| Task | Command |
+| --- | --- |
+| Rebuild Markdown dependencies | Run `npm ci`, then `npm run build` inside `tools/markdown` |
+| Build the Windows companion and installer ZIP | Run `.\windows-shell\build-windows.ps1` on a Windows build machine |
+| Package the extension | Run `node tools/package-release.cjs` from the root with the matching release key and companion build |
+
+The packager checks the release ID against the companion and writes the ZIP, CRX, setup archive and SHA-256 checksums to `dist/`. Contributors can use **Load unpacked** without a signing key.
+
+</details>
+
+## Library
+
+Open a file, paste a URL, drop a folder onto Home or start a blank Markdown document. **Library** keeps the latest 30 linked documents close at hand. **History** gives you a separate list of previous reads.
+
+- **Find a document.** Search by name, scan covers and progress in Grid, or compare dates, types and sizes in Details. Protected PDFs have a lock badge. Files without previews use a format icon.
+- **Arrange folders.** Add a folder or local path, browse subfolders, refresh a directory and reorder sidebar folders with drag and drop or **Move up / Move down**. Each directory remembers its view and sort order.
+- **Keep the original in place.** Library entries point to the source file, file handle or web address. If a file moves, reopen it from its new location. Removing a library entry leaves the original file in place.
+- **Work with web documents.** Follow loading progress in the reader. Use **Download** in the header when you want a local copy.
+
+## PDF
+
+![Tidal Lines open in the PDF editor with a page thumbnail sidebar, markup tools and zoom controls](docs/images/pdf.png)
+
+**Read and navigate.** Switch between single and two-page layouts, fit the width or page, zoom with Ctrl and the wheel, or enter full screen. Search text, follow links and use the outline, thumbnail strip and notes panel. Supported citations, footnotes and cross-references lead to previews or destinations with a shortcut back.
+
+**Mark up a page.** Highlight, underline, strike through, draw freehand or add shapes, arrows, text boxes, sticky notes, images and stamps. Draw, type or upload a signature and save it for reuse. Adjust color, opacity, type and alignment. Duplicate, arrange, erase, undo or redo changes.
+
+**Edit and save.** Press **E** to edit a paragraph or diagram label. Select part of the text to format it. Replace flattened labels, edit supported graphics and resize ruled tables. Fill text fields, checkboxes, radio buttons and dropdowns, optionally flatten forms, restore draft edits, export notes to Markdown, save a PDF or print.
+
+| Task | Where to start |
+| --- | --- |
+| Combine parts of several papers | **Home → Merge PDFs**. Choose page ranges for each file, arrange the files and save the result. |
+| Divide a book into chapters | **Home → Split PDF**. Split after a page, every few pages or by custom ranges. For example, `1-4, 5-12` creates two files. |
+| Rearrange an open document | In **Pages**, select thumbnails, drag to reorder, rotate, extract, delete, add a blank page or insert another PDF. |
+| Correct document information | Choose **Edit PDF metadata** from the library context menu or the reader’s **⋯** menu. Edit title, author, subject, keywords and creator. |
+
+> **PDF limits** · Password-protected PDFs open read-only with the correct password. Existing text edits cover and replace content visually within a fixed layout. Whiteout is unsuitable for removing confidential information. Some added text, including non-Latin scripts, may be rendered as an image.
+
+## Books
+
+![A two-column FB2 chapter in Sepia with the current chapter beneath the title and page controls at the lower right](docs/images/book.png)
+
+Read **EPUB, MOBI, PRC, compatible AZW, FB2, FBZ, FB2.zip and TXT** in one or two columns or as a continuous scroll.
+
+- Tune the font, size, spacing, margins, alignment, paragraph indents and publisher styling. Zoom reflows the text.
+- Follow the current chapter in the header and contents tree. Navigate by keyboard, wheel, swipe, click zones, progress slider or page number. Resume at your last position and check estimated time remaining.
+- Search across chapters, preview footnotes, bookmark pages, highlight in several colors, underline passages, add notes and export highlights.
+- Start listening at a paragraph and follow the highlighted text across pages and chapters.
+
+DRM-protected ebooks, HUFF/CDIC-compressed MOBI and pure KF8/AZW3 files are unsupported.
+
+## Comics
+
+**CBZ · CBR · CB7** — Read a single page, a two-page spread or a vertical webtoon. Keep covers separate, accommodate wide spreads and switch to right-to-left manga order. Browse the page strip, fit width or height, zoom to original size and copy or save individual pages.
+
+**Translate a conversation.** Right-click a page to translate it once, or choose **Translate → Translate as I read**. Kodabra recognizes English dialogue on your device and sends the extracted text to Google Translate. As you move through the comic, it prepares up to five more pages. Edit a caption, switch back to original artwork or choose conversational Sinhala for Sinhala translations.
+
+## Markdown
+
+![Markdown workspace with a heading outline, editable source and a live preview of a Mermaid diagram, table and LaTeX equation](docs/images/markdown.png)
+
+Open **MD, MARKDOWN, MDOWN, MKD or MKDN** files. Use **Read** for the finished document and **Edit** for the source. In Edit, the eye icon opens a synchronized preview. Files opened through the Windows companion start in Read.
+
+| In the editor | What you can do |
+| --- | --- |
+| Structure | Navigate the live outline, search the document, inspect content, fold sections and jump from preview to source. |
+| Formatting | Insert headings, emphasis, underline, strikeout, highlights, inline code, superscript, subscript, lists, tasks, quotations, callouts and dividers. |
+| References and media | Build a table, add links, footnotes and images, or include fenced code and supported HTML such as expandable sections. |
+| Equations | Compose inline or display LaTeX with templates, symbols and a rendered preview. |
+| Diagrams | Start with a Mermaid template, edit its source, preview the diagram and copy the source or SVG. |
+| Review | Check Markdown, LaTeX and Mermaid issues. Switch between GitHub and VS Code color schemes or turn syntax coloring off. |
+
+## Copy and OCR
+
+Drag from an empty part of a page to draw a rectangle. Check the highlighted content, then right-click and choose **Copy area as** or **Save area as**. Available formats depend on what the reader finds.
+
+| Selected content | Useful output |
+| --- | --- |
+| Text | Plain text or Markdown |
+| Table | An editable table for a spreadsheet, HTML or a Markdown table |
+| Vector artwork | SVG or a Word drawing (EMF) for supported shapes and tables |
+| An illustration or mixed region | PNG, JPEG, WebP, AVIF or JPEG XL |
+| Equation or connected flowchart | Copy as LaTeX or Mermaid.js when source or recognizable structure is available |
+| Scan or image of text | **Recognize text (English)** creates selectable words on the page. Select them to copy, listen, define or translate. Press **Esc** to dismiss. |
+
+English OCR runs locally. **Google Lens** sends the selected image to Google for visual search. Check inferred equations and diagram connections before reusing them. A scan may contain no recoverable vector shapes or editable source.
+
+## Web and audio
+
+- **Select text on a web page.** Use the floating toolbar or the Kodabra context menu to read aloud, translate, look up a word or search. The dictionary can show pronunciation, audio, examples, definitions and synonyms.
+- **Look something up without losing your place.** Choose a search engine or add your own. Open supported links in a resizable web popup with navigation, pinning, full screen and desktop, tablet or phone layouts. The popup filters ads inside framed pages. Some sites prevent embedding.
+- **Listen while reading.** Choose a voice, adjust speed and pitch, pause or resume, and follow the current passage with theme-aware highlighting. Optional ElevenLabs integration adds voice and model selection, stability, similarity and usage information.
+
+### Reading comfort
+
+Use **Adaptive** to follow your system appearance with white pages, or pick **Light**, **Sepia**, **Parchment**, **Dark** or **Black**. Match the interface to the page color or set them independently. In dark PDFs, **Keep image and graphic colors** preserves artwork where supported.
+
+Use full screen, hide controls while reading, display the clock or adjust zoom from the bottom corner. Swipe horizontally between sidebar sections and double-click the reading surface to dismiss the sidebar. Optional **Reading breaks** offer a configurable interval, rest duration and breathing guide. They start turned off.
+
+## Windows Companion
+
+The optional Desktop Companion connects File Explorer to your selected browser. It adds document thumbnails with format badges, protected PDF indicators, file associations and support for local images referenced by Markdown files.
+
+1. Open **Settings → Desktop** or the second step of the setup guide.
+2. Choose **Download setup**, extract `KodabraReader-Setup.zip` and run `KodabraReader-Setup.exe`.
+3. Select your browser in the installer. Return to the guide to see the connection status. Use **Check again** if needed.
+
+You can also get the [standalone setup archive from Releases](https://github.com/mthlpbs/Kodabra-Reader/releases). Use **Settings → Desktop** to refresh, reinstall or uninstall the companion. Windows also lists it under **Installed apps**.
 
 ## Shortcuts
-| | |
-|---|---|
-| Ctrl+O | Open file |
-| Alt+Shift+R | Open kodabra (global) |
-| F4 | Sidebar |
-| V H P R O L A T E N I S W X | PDF tools: select, pan, pen, rect, ellipse, line, arrow, text, edit text, note, image, signature, whiteout, eraser |
-| Alt+H | Highlight tool |
-| Del / Ctrl+D | Delete / duplicate annotation |
-| ← → Space | Turn pages (books, comics) · B bookmark · Ctrl +/- font size |
 
-## Notes & limits
-- Encrypted/DRM-protected EPUB/MOBI/AZW can't be opened. MOBI files using HUFF/CDIC compression and pure KF8/AZW3 aren't supported (convert with Calibre).
-- "Edit existing text" overlays the replacement on the original paragraph. PDF pages keep their fixed layout.
-- Text in non-Latin scripts added to PDFs is embedded as an image (standard PDF fonts only cover Latin).
-- Google web translate uses the public `translate.googleapis.com` endpoint (no API key); dictionary uses dictionaryapi.dev with Google's dictionary data as fallback.
-- The toolbar icon is `icons/mark.png`. Format badges (PDF, EPUB, MOBI, FB2, CBZ, CBR, and MD for a future reader) live in `icons/formats/`.
+| Keys | Action |
+| --- | --- |
+| `Alt+Shift+R` · `Ctrl+O` | Open Kodabra · Open a file |
+| `F4` | Toggle the sidebar |
+| `Alt+↑` · `Alt+↓` | Move a focused library folder up or down |
+| `←` · `→` · `Space` | Navigate paged books and comics |
+| `B` | Bookmark an ebook page |
+| `Ctrl+E` | Switch Markdown between Read and Edit |
+| `Ctrl+wheel` | Zoom in or out |
+| `Ctrl+S` · `Ctrl+P` | Save · Print a PDF |
+| `Ctrl+Z` · `Ctrl+Y` | Undo · Redo |
+
+<details>
+<summary><strong>PDF tool keys</strong></summary>
+
+| Keys | Tools, in order |
+| --- | --- |
+| `V` · `H` · `E` | Select text, annotations or an area · Pan · Edit text |
+| `Alt+H` · `P` | Highlight · Pen |
+| `R` · `O` · `L` · `A` | Rectangle · Ellipse · Line · Arrow |
+| `T` · `N` · `I` · `S` | Text box · Note · Image · Signature |
+| `W` · `X` | Whiteout · Eraser |
+| `Delete` · `Ctrl+D` | Delete · Duplicate the selected annotation |
+
+</details>
+
+## Where your data goes
+
+Library links, thumbnails, progress, drafts and saved signatures can remain in local browser storage. The browser may synchronize preferences and book settings across devices. The Windows companion passes file information to the extension through a local connection.
+
+Online documents and linked resources contact their hosts. Translation sends text to Google, dictionary lookup sends the term to DictionaryAPI or Google, and visual search sends the selected image to Google Lens. ElevenLabs receives your API key and requested text when you use its voices. The extension keeps the key in local storage. The web popup updates its filter lists from EasyList and Brave.
+
+## License
+
+Kodabra Reader’s original code is available under the [MIT License](LICENSE). Bundled libraries, fonts, models and filter lists retain their respective licenses. See the [Markdown dependency notices](lib/markdown/NOTICES.txt) and [image codec notes](lib/image-codecs/README.md).
+
+<div align="center">
+  <a href="https://github.com/mthlpbs/Kodabra-Reader/releases"><strong>Get Kodabra Reader ↗</strong></a>
+</div>

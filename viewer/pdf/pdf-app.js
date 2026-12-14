@@ -1,7 +1,10 @@
+import { showPdfAction } from './pdf-actions.js';
+import { readingBreakItems } from '../reading-breaks.js';
 import { printPdfFrame, printPdfImages } from './pdf-print.js';
 // PDF viewer + editor
-import { zoomControls, $, $$, h, icon, ib, esc, setSmoothText, attachHeaderHoverCard, uid, clamp, toast, loading, modal, prompt, pickFile, readAsDataURL, downloadBlob, showMenu, hideMenu, selectionMenu, TTS, Library, PAGE_THEMES, startLens, openSettingsPanel, getSettings, setSettings, findBar, paintFindSteps, revealFindResult, placeAnchoredPop } from '../util.js';
+import { zoomControls, $, $$, h, icon, ib, esc, setSmoothText, attachHeaderHoverCard, uid, clamp, toast, loading, modal, pickFile, readAsDataURL, downloadBlob, showMenu, hideMenu, selectionMenu, TTS, Library, PAGE_THEMES, startLens, openSettingsPanel, getSettings, setSettings, findBar, paintFindSteps, revealFindResult, placeAnchoredPop } from '../util.js';
 import { showDocumentProperties } from '../document-properties.js';
+import { filePreview } from '../file-preview.js';
 import { loadPdfJs, readPdfProperties } from './pdf-document.js';
 import { PdfTools, bbox } from './pdf-tools.js';
 import { buildPdf } from './pdf-export.js';
@@ -27,6 +30,34 @@ function isSvgVector(graphic) {
 }
 
 let pdfjsLib;
+function requestPassword(name, retry) {
+  return new Promise(resolve => {
+    const input = h('input', { class: 'inp', type: 'password', placeholder: 'Password',
+      autocomplete: 'off', required: true, autofocus: true, 'aria-label': 'PDF password',
+      'aria-invalid': String(retry), 'aria-describedby': 'unlock-message' });
+    const dialog = h('dialog', { class: 'modal pdf-unlock', 'aria-labelledby': 'unlock-title' });
+    const form = h('form', {},
+      h('img', { src: filePreview('pdf', true), alt: '' }),
+      h('h3', { id: 'unlock-title' }, 'Unlock PDF'),
+      h('div', { class: 'unlock-name', dir: 'auto' }, name),
+      h('p', { id: 'unlock-message', role: 'status' }, retry ? 'Incorrect password. Try again.' : 'Enter the password to read this file.'),
+      input,
+      h('div', { class: 'mf' },
+        h('button', { type: 'button', class: 'btn ghost', onclick: () => dialog.close() }, 'Cancel'),
+        h('button', { type: 'submit', class: 'btn primary' }, 'Unlock')));
+    form.onsubmit = event => { event.preventDefault(); dialog.close('unlock'); };
+    dialog.addEventListener('close', () => {
+      const password = dialog.returnValue === 'unlock' ? input.value : null;
+      input.value = '';
+      dialog.remove();
+      resolve(password);
+    }, { once: true });
+    dialog.append(form);
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+}
+
 export async function open(ctx) { const app = new PdfApp(ctx); await app.init(); return app; }
 
 /* ---------- font helpers for "edit text" ---------- */
@@ -120,11 +151,12 @@ class PdfApp {
     this.state.pages = await this.pagesFor(0, pdf);
 
     const meta = await pdf.getMetadata().catch(() => null);
+    this.documentInfo = meta?.info || {};
     const title = pdfTitleText(meta?.info?.Title);
     this.pdfTitle = (title && title.length > 2 && !/^untitled|^microsoft word/i.test(title))
       ? title
       : this.ctx.name.replace(/\.pdf$/i, '');
-    if (title && title.length > 2 && !/^untitled|^microsoft word/i.test(title)) this.ctx.setTitle(title, meta.info.Author);
+    if (!this.passwordProtected && title && title.length > 2 && !/^untitled|^microsoft word/i.test(title)) this.ctx.setTitle(title, meta.info.Author);
     await chrome.storage.local.remove('pdfdraft:' + this.ctx.id);
 
     this.outline = await pdf.getOutline().catch(() => null);
@@ -134,6 +166,7 @@ class PdfApp {
     this.outlineByItem = new Map();
     this.keepArtworkColors = !!(await getSettings()).keepPdfArtworkColors;
     this.buildUI();
+    if (this.passwordProtected) this.setMinimalReader(true);
     this.pageColorObserver = new MutationObserver(() => {
       if (this.keepArtworkColors) this.rerenderVisible();
     });
@@ -144,27 +177,40 @@ class PdfApp {
     this.syncDirty();
     const last = (await Library.meta(this.ctx.id))?.page;
     requestAnimationFrame(() => { if (last && last < this.state.pages.length) this.goTo(last, false); });
-    this.cover = this.makeCover();
+    this.cover = this.passwordProtected ? filePreview('pdf', true) : this.makeCover();
     if (this.outline?.length) void this.indexOutline();
   }
 
-  async loadPdf(data) {
+  async loadPdf(data, name = this.ctx.name) {
     pdfjsLib = await loadPdfJs();
     const task = pdfjsLib.getDocument({
       data, isEvalSupported: false, enableXfa: true, fontExtraProperties: true,
       standardFontDataUrl: chrome.runtime.getURL('lib/pdfjs/standard_fonts/'),
     });
-    task.onPassword = async (update, reason) => {
-      if (!this.state.docs.length) this.passwordProtected = true;
-      const pw = await prompt(reason === 2 ? 'Wrong password — try again' : 'This PDF is password-protected', '', { placeholder: 'Password' });
-      if (pw == null) task.destroy(); else update(pw);
+    let cancelled = false;
+    task.onPassword = (update, reason) => {
+      const initial = !this.state.docs.length;
+      if (initial) this.passwordProtected = true;
+      const mark = initial ? Library.update(this.ctx.id, { cover: filePreview('pdf', true) }).catch(() => {}) : null;
+      requestPassword(name, reason === pdfjsLib.PasswordResponses.INCORRECT_PASSWORD).then(async pw => {
+        await mark;
+        if (pw === null) {
+          cancelled = true;
+          update(new Error('PDF unlock cancelled'));
+        } else update(pw);
+      }).catch(update);
     };
-    return task.promise;
+    try {
+      return await task.promise;
+    } catch (error) {
+      await task.destroy().catch(() => {});
+      if (cancelled) throw new DOMException('PDF unlock cancelled', 'AbortError');
+      throw error;
+    }
   }
 
-  async pagesFor(src, pdf) {
-    const out = [];
-    for (let i = 1; i <= pdf.numPages; i++) out.push(i);
+  async pagesFor(src, pdf, indices) {
+    const out = indices ? indices.map(i => i + 1) : Array.from({ length: pdf.numPages }, (_, i) => i + 1);
     return Promise.all(out.map(async (n) => {
       const p = await pdf.getPage(n); const vp = p.getViewport({ scale: 1 });
       return { key: uid(), src, index: n - 1, w: vp.width, h: vp.height, baseRot: p.rotate || 0, rot: 0, vt: vp.transform.slice() };
@@ -446,6 +492,7 @@ class PdfApp {
   }
 
   key(e) {
+    if ($('#modal-root .pdf-action')) return;
     if (e.target.closest?.('input,textarea,select,[contenteditable=true]')) return;
     const k = e.key.toLowerCase(), c = e.ctrlKey || e.metaKey;
     if (this.minimalReader && c && k === 's' && !this.dirty) { e.preventDefault(); return; }
@@ -918,6 +965,7 @@ class PdfApp {
             pv.textLayer = layer;
             inner.querySelector('.textLayer')?.remove();
             inner.append(text);
+            if (TTS.playing && TTS.queue[TTS.idx]?.page != null) TTS.refreshHighlight();
             this.references.decorate(pv, spans, this.renderLinksAndForms(pv, page.getViewport({ scale: 1 }), annots), pdfjsLib.normalizeUnicode);
           }
         } else {
@@ -1215,14 +1263,13 @@ class PdfApp {
     const exactPct = (((cur + 1) / total) * 100).toFixed(1).replace(/\.0$/, '');
     const range = findOutlineSectionRange(this.outlineIndex, cur, total);
     const sec = this.activeSection?.title || range?.title || '';
-    const zoomPct = Math.round((this.displayScale || this.scale || 1) * 100);
     const modeLabel = this.spread ? 'Two-page spread' : 'Single page';
     const heading = sec || this.pdfTitle || `Page ${cur + 1} of ${total}`;
     return [
       h('div', { class: 'dock-info-title' }, heading),
       h('div', { class: 'dock-info-row' }, h('span', {}, `Page ${cur + 1} of ${total}`), h('b', {}, `${exactPct}% read`)),
       range ? h('div', { class: 'dock-info-row' }, h('span', {}, `Section starts p. ${range.startPage}`), h('b', {}, `Ends p. ${range.endPage}`)) : null,
-      h('div', { class: 'dock-info-row' }, h('span', {}, modeLabel), h('b', {}, `Zoom ${zoomPct}%`)),
+      h('div', { class: 'dock-info-row' }, h('span', {}, modeLabel)),
     ];
   }
   renderPdfInfoPop() {
@@ -2285,21 +2332,34 @@ class PdfApp {
     this.state.pages.splice(to > from ? to - 1 : to, 0, p);
     this.layout(); this.commit();
   }
-  async mergeFiles(files, at = this.state.pages.length) {
-    loading(true, 'Merging…');
+  runPdfAction(action) { return showPdfAction(this, action); }
+
+  async mergeFiles(files, at = this.state.pages.length, selections = []) {
+    if (this.passwordProtected) { toast('This PDF is read-only.', 'err'); return false; }
+    const docs = [], pages = [];
+    loading(true, 'Merging PDFs…');
     try {
-      let inserted = 0;
       for (const f of files) {
         const bytes = new Uint8Array(await f.arrayBuffer());
-        const pdf = await this.loadPdf(bytes.slice());
-        this.state.docs.push({ pdf, bytes, name: f.name });
-        const pages = await this.pagesFor(this.state.docs.length - 1, pdf);
-        this.state.pages.splice(at + inserted, 0, ...pages); inserted += pages.length;
+        const source = await window.PDFLib.PDFDocument.load(bytes, { updateMetadata: false, ignoreEncryption: true });
+        if (source.isEncrypted) throw new Error(f.name + ' is protected. Choose an unlocked copy.');
+        const pdf = await this.loadPdf(bytes.slice(), f.name);
+        docs.push({ pdf, bytes, name: f.name });
+        const indices = selections[docs.length - 1];
+        const sourcePages = await this.pagesFor(this.state.docs.length + docs.length - 1, pdf, indices);
+        for (const page of sourcePages) pages.push(page);
       }
-      this.layout(); this.commit();
-      toast(`Inserted ${inserted} page${inserted > 1 ? 's' : ''}`);
-    } catch (e) { toast('Merge failed: ' + e.message, 'err'); }
-    finally { loading(false); }
+    } catch (e) {
+      for (const doc of docs) void doc.pdf.destroy();
+      toast('Merge failed: ' + e.message, 'err');
+      return false;
+    } finally { loading(false); }
+    this.state.docs.push(...docs);
+    this.state.pages.splice(at, 0, ...pages);
+    this.layout(at);
+    this.commit();
+    toast(`Inserted ${pages.length} page${pages.length === 1 ? '' : 's'}. Save to download the merged PDF.`);
+    return true;
   }
   onDropFile(f) {
     if (!/\.pdf$/i.test(f.name)) return false;
@@ -2313,6 +2373,7 @@ class PdfApp {
 
   /* ================= save / export / print ================= */
   async build(opts) {
+    if (this.passwordProtected) throw new Error('Password-protected PDFs are read-only.');
     if (!window.PDFLib) throw new Error('pdf-lib missing — run setup.ps1');
     this.tools.finishTextEdit();
     return buildPdf(this.state, opts);
@@ -2324,7 +2385,6 @@ class PdfApp {
       const bytes = await this.build(opts);
       downloadBlob(new Blob([bytes], { type: 'application/pdf' }), this.fileName(opts.suffix || ''));
       if (!opts.onlyKeys) {
-        await Library.put({ id: this.ctx.id, name: this.ctx.name, format: 'pdf', size: bytes.length }, new Blob([bytes]));
         this.saved = this.serial();
         this.syncDirty();
         await chrome.storage.local.remove('pdfdraft:' + this.ctx.id);
@@ -2400,7 +2460,7 @@ class PdfApp {
         type: 'button',
         role: 'radio',
         'aria-checked': 'false',
-        title: opt.id === 'adaptive' ? 'Auto (matches theme)' : opt.label,
+        title: opt.id === 'adaptive' ? 'Follow system appearance with white pages' : opt.label,
         onclick: async () => {
           const p = window.InkChrome?.setPageTheme?.(opt.id);
           syncUi();
@@ -2483,7 +2543,7 @@ class PdfApp {
           h('div', { class: 'group tp-fit-group' }, fitWBtn, fitPBtn))),
       h('hr'),
       h('div', { class: 'tp-row' }, h('span', { class: 'tool-name' }, 'Layout'), layoutSeg),
-      minRow);
+      this.passwordProtected ? h('p', { class: 'hint' }, 'Password-protected PDF · Read only') : minRow);
 
     pop.append(scrollArea);
     pop.onpointerdown = (e) => e.stopPropagation();
@@ -2527,11 +2587,16 @@ class PdfApp {
       { heading: 'View' },
       ...(this.minimalReader ? [{ icon: 'area-copy', label: 'Copy rectangular area', run: () => this.copyArea() }, ...this.readerActions] : []),
       ...(showFullInMenu ? [{ icon: fs ? 'full-exit' : 'full', label: fs ? 'Exit full screen' : 'Full screen', run: () => window.InkChrome.toggleFull() }] : []),
+      ...readingBreakItems(),
       hyperlinkMenuItem(),
       ...(window.InkChrome.autoHideMenuItems?.('pdf') || []),
+      ...(!this.passwordProtected ? [
+        { heading: 'PDF tools' },
+        { icon: 'merge', label: 'Merge PDFs…', run: () => this.runPdfAction('merge') },
+        { icon: 'split', label: 'Split PDF…', run: () => this.runPdfAction('split') },
+        { icon: 'edit', label: 'Edit PDF metadata…', run: () => this.runPdfAction('metadata') },
+      ] : []),
       ...(!this.minimalReader ? [
-        { heading: 'Pages' },
-        { icon: 'merge', label: 'Insert pages from PDF…', run: async () => { const files = await pickFile('application/pdf', true); if (files?.length) this.mergeFiles(files, this.cur + 1); } },
         ...(this.isEditMode() ? [{ icon: 'page-plus', label: 'Insert blank page', run: () => this.insertBlank(this.cur) }] : []),
         { icon: 'rotate', label: 'Rotate all pages', run: () => this.rotatePages(this.state.pages.map((p) => p.key)) },
         { icon: 'extract', label: 'Extract current page…', run: () => this.save({ onlyKeys: [this.state.pages[this.cur].key], suffix: '-page' + (this.cur + 1) }) },
@@ -2644,6 +2709,7 @@ class PdfApp {
     }
     if (!items.length) return toast('No readable text on this page (it may be a scanned image)', 'err');
     TTS.play(items, { startPaused: true,
+      source: it => this.views.get(this.state.pages[it.page]?.key)?.inner.querySelector('.textLayer'),
       onItem: (it) => { if (it.page !== this.cur) this.goTo(it.page); } });
   }
 

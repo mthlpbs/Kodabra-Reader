@@ -1,18 +1,21 @@
 // Markdown reader & editor — GFM, offline LaTeX MathML, offline Mermaid SVG, Outline, Search, Inspector.
-import { zoomControls, $, $$, h, icon, ib, clamp, toast, showMenu, hideMenu, selectionMenu, placeAnchoredPop, Library, TTS, kvGet, kvSet, downloadBlob, PAGE_THEMES, startLens, findBar, paintFindSteps, revealFindResult } from '../util.js';
+import { lintButton, refreshLint, editorThemes, applyEditorTheme, createEditor, createToolbar, bindWorkspace, findSource, jumpToLine } from "./md-editor.js";
+import { compose } from './md-composer.js';
+import { sourceRange } from './md-composer-data.js';
+import { renderDocument, drawDiagrams } from "./md-preview.js";
+import { esc, zoomControls, $, $$, h, icon, ib, clamp, toast, showMenu, hideMenu, selectionMenu, placeAnchoredPop, Library, TTS, kvGet, kvSet, downloadBlob, PAGE_THEMES, startLens, findBar, paintFindSteps, revealFindResult } from '../util.js';
 import { openWebPage, linksOpenInSheet } from '../web-search.js';
 import { svgMenuItems, imgMenuItems, tableMenuItems, linkMenuItems } from '../book/book-media.js';
-import { renderMarkdown, toggleTaskInMarkdown, computeMarkdownStats } from './md-parser.js';
+import { computeMarkdownStats } from './md-stats.js';
 import { classifyImageSource, rewriteOnlineImageUrl, fetchImageBlobUrl, readImageFromDirHandle, normalizeRelativeAssetPath, inferRepoRawBaseUrls } from './md-images.js';
-import { nestFlatToc, renderTocTree } from '../toc-tree.js';
+import { nestFlatToc, renderTocTree, setTocNodeExpanded } from '../toc-tree.js';
 
 const DEF = {
-  mode: 'read', // 'read' | 'split' | 'edit'
+  mode: 'read',
+  editorTheme: 'GitHub',
   font: 'sans', // 'sans' | 'serif' | 'mono'
   size: 16,
   width: 'standard', // 'compact' | 'standard' | 'wide'
-  syncScroll: true,
-  splitRatio: 0.48,
 };
 
 const FONT_STACKS = {
@@ -34,7 +37,7 @@ class MarkdownApp {
     this.ctx = ctx;
     this.ui = ctx.ui;
     this.hideChromePageColors = true;
-    this.source = new TextDecoder('utf-8').decode(ctx.bytes);
+    this.source = new TextDecoder('utf-8').decode(ctx.bytes).replace(/\r\n?/g, '\n');
     this.savedSource = this.source;
     this.dirty = false;
     this.sbTab = 'outline';
@@ -61,11 +64,15 @@ class MarkdownApp {
   async init() {
     const saved = (await kvGet('markdownSettings')) || {};
     this.s = { ...DEF, ...saved };
+    if (this.s.mode === 'split') this.s.mode = 'edit';
+    delete this.s.syncScroll;
+    this.s.splitRatio = clamp(Number(this.s.splitRatio) || 0.5, .25, .75);
     if (this.ctx.initialMode) this.s.mode = this.ctx.initialMode;
+    else if (/^file:/i.test(this.ctx.meta?.source || '') || this.ctx.assetBaseUrl) this.s.mode = 'read';
     this.assetDirHandle = this.ctx.dirHandle || await Library.getHandle('dir:' + this.ctx.id).catch(() => null);
     this.buildUI();
     this.applyAppearance();
-    this.renderPreview({ immediate: true });
+    this.renderPreview();
     this.setMode(this.s.mode, { save: false });
     this.ctx.toggleSidebar(this.headings.length >= 3);
   }
@@ -78,52 +85,36 @@ class MarkdownApp {
 
     // Edit pane
     this.editPane = h('div', { class: 'md-edit-pane' });
-    this.formatBar = this.buildFormatToolbar();
-    this.textarea = h('textarea', {
-      class: 'md-textarea',
-      spellcheck: 'true',
-      'aria-label': 'Markdown source editor',
-    });
-    this.textarea.value = this.source;
-    this.editPane.append(this.formatBar, this.textarea);
-
-    // Draggable split divider
-    this.splitter = h('div', { class: 'md-splitter', role: 'separator', 'aria-orientation': 'vertical', title: 'Drag to resize editor' });
+    this.diagrams = new Map();
+    this.editor = createEditor(this);
+    this.editPane.append(this.editor.dom);
+    this.toolbar = createToolbar(this);
+    center.append(this.toolbar);
 
     // Read pane
     this.readPane = h('div', { class: 'md-read-pane', tabindex: -1 });
     this.article = h('article', { class: 'md-article' });
     this.readPane.append(this.article);
 
-    this.workspace.append(this.editPane, this.splitter, this.readPane);
+    this.divider = h('div', {class:'md-divider',role:'separator',tabindex:0,'aria-label':'Resize preview',
+      'aria-valuemin':25,'aria-valuemax':75,hidden:true});
+    this.workspace.append(this.editPane, this.divider, this.readPane);
     this.wrap.append(this.workspace);
     view.append(this.wrap);
 
-    // Topbar center: Read / Split / Edit segmented control
-    const makeModeSeg = () => {
-      const grp = h('div', { class: 'group md-mode-group', role: 'radiogroup', 'aria-label': 'Editor view mode' });
-      const map = new Map();
-      for (const [id, ic, label] of [['read', 'eye', 'Read'], ['split', 'split', 'Split'], ['edit', 'edit', 'Edit']]) {
-        const b = h('button', {
-          type: 'button',
-          class: 'ib md-mode-btn',
-          role: 'radio',
-          'aria-checked': 'false',
-          title: `${label} mode (Ctrl+E)`,
-          html: `${icon(ic)}<span>${label}</span>`,
-          onclick: () => this.setMode(id),
-        });
-        map.set(id, b);
-        grp.append(b);
-      }
-      return { grp, map };
-    };
-    const topSeg = makeModeSeg();
-    this.topModeBtns = topSeg.map;
-    center.append(topSeg.grp);
+    const modes = h('div', { class: 'group md-mode-group', role: 'group', 'aria-label': 'Document mode' });
+    this.modeButtons = new Map();
+    for (const [id, glyph, label] of [['read','book','Read'], ['edit','edit','Edit']]) {
+      const button = h('button', {
+        type:'button', class:'ib md-mode-btn', title:label + ' (Ctrl+E)', 'aria-label':label,
+        html:icon(glyph)+'<span>'+label+'</span>', onclick:()=>this.setMode(id),
+      });
+      this.modeButtons.set(id,button);
+      modes.append(button);
+    }
 
     // Topbar right actions
-    this.findBtn = ib('search', 'Find (Ctrl+F)', () => this.toggleSearch());
+    this.findBtn = ib('search', 'Find (Ctrl+F)', () => this.searchDocument());
     this.copyMdBtn = ib('copy', 'Copy raw Markdown', () => this.copyRawMarkdown());
     this.speakBtn = ib('speak', 'Read aloud', () => this.speak());
     this.appearanceBtn = h('button', {
@@ -138,10 +129,12 @@ class MarkdownApp {
     this.saveBtn = ib('save', 'Save (Ctrl+S)', () => this.save());
     this.saveBtn.disabled = true;
     const downloadActions = this.ctx.downloadButton ? [this.ctx.downloadButton] : [];
+    this.lensBtn = ib('lens', 'Text recognition via Google Lens', () => startLens());
     right.append(
+      this.previewBtn,
       this.findBtn,
       this.copyMdBtn,
-      ib('lens', 'Text recognition via Google Lens', () => startLens()),
+      this.lensBtn,
       this.speakBtn,
       this.appearanceBtn,
       ...downloadActions,
@@ -151,22 +144,14 @@ class MarkdownApp {
     const fullBtn = $('#btn-full'); if (fullBtn) { fullBtn.hidden = false; window.InkChrome?.syncFull?.(); }
 
     // Bottom floating capsule dock (matches .bk-dock / .comic-dock)
+    this.issues = lintButton(this);
     this.dockStat = h('span', { class: 'md-dock-stat' });
     this.dockProg = h('span', { class: 'foot-pct md-dock-pct' }, '0%');
-    const dockModeSeg = h('div', { class: 'md-dock-modes', role: 'radiogroup', 'aria-label': 'View mode' });
-    this.dockModeBtns = new Map();
-    for (const [id, ic, label] of [['read', 'eye', 'Read view'], ['split', 'split', 'Split view'], ['edit', 'edit', 'Edit view']]) {
-      const b = ib(ic, label, () => this.setMode(id));
-      this.dockModeBtns.set(id, b);
-      dockModeSeg.append(b);
-    }
     this.dock = h('div', { class: 'md-dock', role: 'region', 'aria-label': 'Markdown status and view controls' },
-      this.dockStat,
+      this.issues, this.dockStat,
       this.dockProg,
       h('span', { class: 'foot-rule' }),
-      dockModeSeg,
-      h('span', { class: 'foot-rule' }),
-      ib('copy', 'Copy raw Markdown', () => this.copyRawMarkdown()));
+      modes, h('span', { class:'foot-rule' }));
     this.zoomGroup = zoomControls(() => this.s.size / DEF.size, value => {
       this.s.size = clamp(Math.round(value * DEF.size), 13, 26);
       this.applyAppearance();
@@ -196,109 +181,77 @@ class MarkdownApp {
     this.updateDockStatus();
   }
 
-  buildFormatToolbar() {
-    const tools = [
-      { label: 'H1', title: 'Heading 1', run: () => this.toggleLinePrefix('# ') },
-      { label: 'H2', title: 'Heading 2', run: () => this.toggleLinePrefix('## ') },
-      { label: 'H3', title: 'Heading 3', run: () => this.toggleLinePrefix('### ') },
-      '|',
-      { label: 'B', cls: 'bold', title: 'Bold (Ctrl+B)', run: () => this.wrapSelection('**', '**', 'bold text') },
-      { label: 'I', cls: 'italic', title: 'Italic (Ctrl+I)', run: () => this.wrapSelection('*', '*', 'italic text') },
-      { label: 'S', cls: 'strike', title: 'Strikethrough', run: () => this.wrapSelection('~~', '~~', 'text') },
-      { label: '`', cls: 'mono', title: 'Inline code', run: () => this.wrapSelection('`', '`', 'code') },
-      '|',
-      { label: 'Link', title: 'Insert link (Ctrl+K)', run: () => this.insertLink() },
-      { label: 'List', title: 'Bulleted list', run: () => this.toggleLinePrefix('- ') },
-      { label: 'Task', title: 'Task checklist', run: () => this.toggleLinePrefix('- [ ] ') },
-      { label: 'Quote', title: 'Blockquote / Callout', run: () => this.toggleLinePrefix('> ') },
-      '|',
-      { label: 'Table', title: 'Insert table', run: () => this.insertSnippet('\n| Column 1 | Column 2 | Column 3 |\n| --- | --- | --- |\n| Cell | Cell | Cell |\n') },
-      { label: 'Math', title: 'Insert display equation', run: () => this.insertSnippet('\n$$\n\\sum_{i=1}^{n} x_i = \\frac{n(n+1)}{2}\n$$\n') },
-      { label: 'Code', title: 'Insert code block', run: () => this.insertSnippet('\n```js\n\n```\n', -5) },
-      { label: 'Diagram', title: 'Insert Mermaid diagram', run: () => this.insertSnippet('\n```mermaid\nflowchart LR\n  A[Start] --> B[Done]\n```\n') },
-    ];
-    const bar = h('div', { class: 'md-toolbar', role: 'toolbar', 'aria-label': 'Markdown formatting' });
-    for (const item of tools) {
-      if (item === '|') { bar.append(h('span', { class: 'md-tb-sep' })); continue; }
-      const b = h('button', {
-        type: 'button',
-        class: 'md-tb-btn' + (item.cls ? ' ' + item.cls : ''),
-        title: item.title,
-        onclick: () => { this.textarea.focus(); item.run(); },
-      }, item.label);
-      bar.append(b);
-    }
-    return bar;
-  }
-
   wireEvents() {
-    // Live editing
-    this.textarea.addEventListener('input', () => {
-      this.source = this.textarea.value;
-      this.setDirty(this.source !== this.savedSource);
-      this.schedulePreviewRender();
-      this.updateDockStatus();
+    bindWorkspace(this);
+    const editor = this.editor.scrollDOM;
+    for (const pane of [editor,this.readPane]) {
+      pane.addEventListener('scroll',()=>{
+        if (this.previewing) this.syncPreview(pane);
+        this.onReadScroll();
+      }, {passive:true});
+    }
+    const vertical = () => this.workspace.clientWidth < 680;
+    const resize = value => {
+      this.s.splitRatio = clamp(value,.25,.75);
+      this.workspace.style.setProperty('--md-ratio', this.s.splitRatio*100+'%');
+      this.divider.setAttribute('aria-valuenow',Math.round(this.s.splitRatio*100));
+      this.editor.requestMeasure();
+    };
+    resize(this.s.splitRatio);
+    this.layoutObserver = new ResizeObserver(()=>{
+      this.workspace.classList.toggle('stacked',vertical());
+      this.divider.setAttribute('aria-orientation',vertical()?'horizontal':'vertical');
     });
-    this.textarea.addEventListener('click', () => this.updateDockStatus());
-    this.textarea.addEventListener('keyup', () => this.updateDockStatus());
+    this.layoutObserver.observe(this.workspace);
+    this.divider.onpointerdown=e=>{
+      if(e.button!==0)return;
+      e.preventDefault();
+      this.divider.setPointerCapture(e.pointerId);
+    };
+    this.divider.onpointermove=e=>{
+      if(!this.divider.hasPointerCapture(e.pointerId))return;
+      const r=this.workspace.getBoundingClientRect();
+      resize(vertical()?(e.clientY-r.top)/r.height:(e.clientX-r.left)/r.width);
+    };
+    this.divider.onlostpointercapture=()=>this.saveSettingsSoon();
+    this.divider.ondblclick=()=>{resize(.5);this.saveSettingsSoon();};
+    this.divider.onkeydown=e=>{
+      const keys=vertical()?['ArrowUp','ArrowDown']:['ArrowLeft','ArrowRight'];
+      if(!keys.includes(e.key))return;
+      e.preventDefault();
+      resize(this.s.splitRatio+(e.key===keys[0]?-.05:.05));
+      this.saveSettingsSoon();
+    };
 
-    // Smart Enter + Tab indentation inside editor
-    this.textarea.addEventListener('keydown', (e) => {
-      if (e.key === 'Tab') {
+    this.article.addEventListener('dblclick', e => {
+      if (!this.previewing || this.renderedSource !== this.source || e.target.closest('button,a')) return;
+      const block = e.target.closest('.md-math,.md-mermaid');
+      if (!block) return;
+      const diagram = block.hasAttribute('data-mermaid');
+      const key = diagram ? 'mermaid' : 'latex';
+      const value = block.dataset[key].trim();
+      const line = Number(block.dataset.line);
+      if (!value || !line || line > this.editor.state.doc.lines) return;
+      // Repeated inline formulas can share a paragraph and a source line.
+      const peers = this.article.querySelectorAll('[data-'+key+'][data-line="'+line+'"]');
+      let offset = this.editor.state.doc.line(line).from;
+      for (const peer of peers) {
+        if (peer.dataset[key].trim() !== value) continue;
+        let range;
+        do {
+          offset = this.source.indexOf(value, offset);
+          if (offset < 0) return;
+          range = sourceRange(this.source,offset,offset+value.length,diagram);
+          offset += value.length;
+        } while (!range.kind || range.value !== value);
+        if (peer !== block) continue;
         e.preventDefault();
-        this.indentSelection(e.shiftKey);
+        clearBubbleTimer();
+        getSelection().removeAllRanges();
+        compose(this,diagram ? 'Mermaid flowchart' : 'Display equation',range);
         return;
       }
-      if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
-        if (this.handleSmartEnter()) e.preventDefault();
-      }
     });
-
-    // Proportional scroll sync
-    this.textarea.addEventListener('scroll', () => this.syncScrollFrom('edit'), { passive: true });
-    this.readPane.addEventListener('scroll', () => {
-      this.syncScrollFrom('read');
-      this.onReadScroll();
-    }, { passive: true });
-
-    // Resizable Split divider
-    this.splitter.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0 || this.s.mode !== 'split') return;
-      e.preventDefault();
-      this.splitter.setPointerCapture(e.pointerId);
-      const rect = this.workspace.getBoundingClientRect();
-      const mv = (ev) => {
-        const ratio = clamp((ev.clientX - rect.left) / Math.max(1, rect.width), 0.22, 0.78);
-        this.s.splitRatio = ratio;
-        this.workspace.style.setProperty('--md-split', `${(ratio * 100).toFixed(2)}%`);
-      };
-      const up = () => {
-        this.splitter.removeEventListener('pointermove', mv);
-        this.splitter.removeEventListener('pointerup', up);
-        this.splitter.removeEventListener('pointercancel', up);
-        this.saveSettingsSoon();
-      };
-      this.splitter.addEventListener('pointermove', mv);
-      this.splitter.addEventListener('pointerup', up);
-      this.splitter.addEventListener('pointercancel', up);
-    });
-
-    // Rendered article interactions: task toggle, code/math/mermaid copy, heading anchor, link navigation
-    this.article.addEventListener('change', (e) => {
-      const cb = e.target.closest?.('input.md-task-cb');
-      if (!cb) return;
-      const idx = Number(cb.dataset.taskIdx);
-      const updated = toggleTaskInMarkdown(this.source, idx);
-      if (updated !== this.source) {
-        const scrollTop = this.readPane.scrollTop;
-        this.source = updated;
-        this.textarea.value = updated;
-        this.setDirty(this.source !== this.savedSource);
-        this.renderPreview({ immediate: true });
-        this.readPane.scrollTop = scrollTop;
-      }
-    });
-
     this.article.addEventListener('click', (e) => {
       const copyCodeBtn = e.target.closest?.('[data-copy-code]');
       if (copyCodeBtn) {
@@ -329,7 +282,8 @@ class MarkdownApp {
         const href = link.getAttribute('href') || '';
         if (href.startsWith('#')) {
           e.preventDefault();
-          const targetId = decodeURIComponent(href.slice(1));
+          let targetId = href.slice(1);
+          try { targetId = decodeURIComponent(targetId); } catch { /* literal percent sign */ }
           const target = this.article.querySelector('#' + CSS.escape(targetId));
           if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
           if (link.classList.contains('md-h-anchor')) {
@@ -379,15 +333,18 @@ class MarkdownApp {
     // Rich context menu in Read view (reuses shared SVG / table / image / link / selection menus)
     this.readPane.addEventListener('contextmenu', (e) => {
       clearBubbleTimer();
-      window.InkLookup.hideBubble();
-      if (e.target.closest?.('input, textarea, select')) return;
       e.preventDefault();
+      window.InkLookup?.hideBubble();
       const groups = [];
       const text = getSelection().toString().trim();
       if (text && getSelection().rangeCount && this.article.contains(getSelection().anchorNode)) {
         const rect = getSelection().getRangeAt(0).getBoundingClientRect();
         groups.push(selectionMenu(text, rect));
       }
+      const code = e.target.closest?.('.md-code-wrap')?.querySelector('code');
+      if (code) groups.push([{ icon:'code', label:'Copy code', run:()=>this.copyText(code.textContent,'Copied code') }]);
+      const task = e.target.closest?.('.md-task-cb');
+      if (task) groups.push([{ icon:'check', label:task.checked?'Mark incomplete':'Mark complete', run:()=>task.click() }]);
       const mathEl = e.target.closest?.('.md-math');
       if (mathEl?.dataset.latex) {
         groups.push([
@@ -421,15 +378,24 @@ class MarkdownApp {
       const tableEl = e.target.closest?.('table');
       if (tableEl && this.article.contains(tableEl)) groups.push(tableMenuItems(tableEl, { scale: 2 }));
 
-      if (!groups.length) {
-        groups.push([
-          { icon: 'copy', label: 'Copy raw Markdown', run: () => this.copyRawMarkdown() },
-          { icon: 'edit', label: this.s.mode === 'read' ? 'Switch to Split editor' : 'Switch to Read view', run: () => this.setMode(this.s.mode === 'read' ? 'split' : 'read') },
-          { icon: 'search', label: 'Find in document', kbd: 'Ctrl+F', run: () => this.openSearch() },
-        ]);
-      } else {
-        groups.push([{ icon: 'copy', label: 'Copy raw Markdown', run: () => this.copyRawMarkdown() }]);
-      }
+      const line = Number(e.target.closest?.('[data-line]')?.dataset.line);
+      const canJump = line > 0 && line <= this.editor.state.doc.lines && this.renderedSource === this.source;
+      groups.push([
+        { icon:'copy', label:'Copy raw Markdown', run:()=>this.copyRawMarkdown() },
+        this.areaMenuItem,
+        { icon:'text', label:'Select all', kbd:'Ctrl+A', run:()=>{
+          this.readPane.focus({preventScroll:true});
+          getSelection().selectAllChildren(this.article);
+        }},
+        { icon:'search', label:'Find in document', kbd:'Ctrl+F', run:()=>this.openSearch() },
+      ]);
+      const mode = [];
+      if (canJump || !this.sourceVisible) mode.push({icon:'edit',label:canJump?'Edit here':'Edit Markdown',run:()=>{
+        if (!this.sourceVisible) this.setMode('edit');
+        if (canJump) jumpToLine(this.editor,line);
+      }});
+      if (this.sourceVisible) mode.push({icon:'book',label:'Switch to Read view',run:()=>this.setMode('read')});
+      groups.push(mode);
 
       const items = [];
       for (const g of groups) {
@@ -441,144 +407,69 @@ class MarkdownApp {
       else hideMenu();
     });
 
-    // Global keyboard shortcuts
-    this.onKey = (e) => {
-      if ($('.modal-bg')) return;
-      const inEditor = e.target === this.textarea;
-      const inOtherInput = !inEditor && e.target.closest?.('input,textarea,select,[contenteditable=true]');
-      if (inOtherInput) return;
-      const c = e.ctrlKey || e.metaKey;
-      const k = e.key.toLowerCase();
-      if (c && k === 's') { e.preventDefault(); this.save(); return; }
-      if (c && k === 'f') { e.preventDefault(); this.openSearch(); return; }
-      if (c && k === 'p') { e.preventDefault(); this.print(); return; }
-      if (c && k === 'e') {
-        e.preventDefault();
-        const order = ['read', 'split', 'edit'];
-        this.setMode(order[(order.indexOf(this.s.mode) + 1) % order.length]);
-        return;
-      }
-      if (inEditor && c && k === 'b') { e.preventDefault(); this.wrapSelection('**', '**', 'bold text'); return; }
-      if (inEditor && c && k === 'i') { e.preventDefault(); this.wrapSelection('*', '*', 'italic text'); return; }
-      if (inEditor && c && k === 'k') { e.preventDefault(); this.insertLink(); return; }
-    };
-    addEventListener('keydown', this.onKey);
+  }
+  get sourceVisible() { return this.s.mode === 'edit'; }
+
+  syncPreview(origin) {
+    if (!this.previewing || this.syncTarget === origin) return;
+    const target = origin === this.readPane ? this.editor.scrollDOM : this.readPane;
+    const max = origin.scrollHeight - origin.clientHeight;
+    if (max <= 0) return;
+    this.syncTarget = target;
+    target.scrollTop = origin.scrollTop / max * (target.scrollHeight - target.clientHeight);
+    cancelAnimationFrame(this.syncFrame);
+    this.syncFrame = requestAnimationFrame(()=>{this.syncTarget = null;});
   }
 
-  /* ============ Editor helpers ============ */
-  wrapSelection(before, after, placeholder) {
-    const ta = this.textarea;
-    const start = ta.selectionStart, end = ta.selectionEnd;
-    const selected = ta.value.slice(start, end) || placeholder;
-    ta.setRangeText(before + selected + after, start, end, 'select');
-    if (start === end) {
-      ta.selectionStart = start + before.length;
-      ta.selectionEnd = start + before.length + selected.length;
-    }
-    ta.dispatchEvent(new Event('input', { bubbles: true }));
+  togglePreview() {
+    if (this.s.mode === 'edit') this.setMode('edit', { preview: !this.previewing, save:false });
   }
 
-  insertLink() {
-    const ta = this.textarea;
-    const start = ta.selectionStart, end = ta.selectionEnd;
-    const sel = ta.value.slice(start, end) || 'link text';
-    const text = `[${sel}](https://example.com)`;
-    ta.setRangeText(text, start, end, 'select');
-    ta.selectionStart = start + sel.length + 3;
-    ta.selectionEnd = start + sel.length + 3 + 'https://example.com'.length;
-    ta.dispatchEvent(new Event('input', { bubbles: true }));
-  }
-
-  insertSnippet(snippet, cursorOffsetFromEnd = 0) {
-    const ta = this.textarea;
-    const start = ta.selectionStart, end = ta.selectionEnd;
-    ta.setRangeText(snippet, start, end, 'end');
-    if (cursorOffsetFromEnd) {
-      const pos = ta.selectionEnd + cursorOffsetFromEnd;
-      ta.selectionStart = ta.selectionEnd = Math.max(0, pos);
-    }
-    ta.dispatchEvent(new Event('input', { bubbles: true }));
-  }
-
-  toggleLinePrefix(prefix) {
-    const ta = this.textarea;
-    const v = ta.value;
-    const lineStart = v.lastIndexOf('\n', ta.selectionStart - 1) + 1;
-    let lineEnd = v.indexOf('\n', ta.selectionEnd);
-    if (lineEnd < 0) lineEnd = v.length;
-    const block = v.slice(lineStart, lineEnd).split('\n');
-    const allHave = block.every((l) => l.startsWith(prefix));
-    const next = block.map((l) => (allHave ? l.slice(prefix.length) : prefix + l)).join('\n');
-    ta.setRangeText(next, lineStart, lineEnd, 'end');
-    ta.dispatchEvent(new Event('input', { bubbles: true }));
-  }
-
-  indentSelection(outdent) {
-    const ta = this.textarea;
-    const v = ta.value;
-    const start = ta.selectionStart, end = ta.selectionEnd;
-    const lineStart = v.lastIndexOf('\n', start - 1) + 1;
-    let lineEnd = v.indexOf('\n', end);
-    if (lineEnd < 0) lineEnd = v.length;
-    if (start === end && !outdent) {
-      ta.setRangeText('  ', start, end, 'end');
-    } else {
-      const lines = v.slice(lineStart, lineEnd).split('\n');
-      const next = lines.map((l) => (outdent ? l.replace(/^ {1,2}|\t/, '') : '  ' + l)).join('\n');
-      ta.setRangeText(next, lineStart, lineEnd, 'select');
-    }
-    ta.dispatchEvent(new Event('input', { bubbles: true }));
-  }
-
-  handleSmartEnter() {
-    const ta = this.textarea;
-    const pos = ta.selectionStart;
-    if (pos !== ta.selectionEnd) return false;
-    const v = ta.value;
-    const lineStart = v.lastIndexOf('\n', pos - 1) + 1;
-    const line = v.slice(lineStart, pos);
-    const m = /^(\s*(?:[-*+] (?:\[[ xX]\] )?|(\d+)\. ))(.*)$/.exec(line);
-    if (!m) return false;
-    const [, fullPrefix, numStr, rest] = m;
-    if (!rest.trim()) {
-      ta.setRangeText('', lineStart, pos, 'end');
-      ta.dispatchEvent(new Event('input', { bubbles: true }));
-      return true;
-    }
-    const nextPrefix = numStr
-      ? fullPrefix.replace(/\d+/, String(+numStr + 1))
-      : fullPrefix.replace(/\[[xX]\]/, '[ ]');
-    ta.setRangeText('\n' + nextPrefix, pos, pos, 'end');
-    ta.dispatchEvent(new Event('input', { bubbles: true }));
-    return true;
-  }
-
-  /* ============ Mode, preview & tables ============ */
-  setMode(mode, { save = true } = {}) {
+  setMode(mode, { save = true, preview = false } = {}) {
+    const previous = this.workspace.dataset.mode;
+    this.closeInsert?.();
+    const oldPane = previous === 'read' ? this.readPane : this.editor.scrollDOM;
+    const oldScroll = oldPane.scrollTop;
+    const relative = oldScroll / Math.max(1, oldPane.scrollHeight-oldPane.clientHeight);
+    if(this.s.mode!==mode)this.closeAppearancePop();
     this.s.mode = mode;
-    this.workspace.dataset.mode = mode;
-    this.workspace.style.setProperty('--md-split', `${((this.s.splitRatio || 0.48) * 100).toFixed(2)}%`);
-    this.editPane.hidden = mode === 'read';
-    this.splitter.hidden = mode !== 'split';
-    this.readPane.hidden = mode === 'edit';
-    for (const [id, b] of this.topModeBtns) {
+    this.previewing = mode === 'edit' && preview;
+    this.workspace.dataset.mode = this.previewing ? 'preview' : mode;
+    this.editPane.hidden = !this.sourceVisible;
+    this.readPane.hidden = this.sourceVisible && !this.previewing;
+    this.divider.hidden = !this.previewing;
+    this.toolbar.hidden = mode === 'read';
+    refreshLint(this);
+    this.previewBtn.hidden = mode !== 'edit';
+    this.previewBtn.setAttribute('aria-pressed', String(this.previewing));
+    this.previewBtn.title = (this.previewing ? 'Hide preview' : 'Show live preview') + ' (Ctrl+Shift+P)';
+    this.findBtn.title = this.sourceVisible ? 'Find and replace (Ctrl+F)' : 'Find (Ctrl+F)';
+    for (const b of [this.lensBtn, this.copyMdBtn, this.speakBtn]) b.hidden = mode === 'edit';
+    for (const [id,b] of this.modeButtons) {
       b.classList.toggle('on', id === mode);
-      b.setAttribute('aria-checked', String(id === mode));
+      b.setAttribute('aria-pressed', String(id === mode));
     }
-    for (const [id, b] of this.dockModeBtns) {
-      b.classList.toggle('on', id === mode);
-      b.setAttribute('aria-checked', String(id === mode));
+    this.renderPreview();
+    const pane = this.sourceVisible ? this.editor.scrollDOM : this.readPane;
+    if (this.sourceVisible) {
+      this.editor.requestMeasure();
+      this.editor.focus();
     }
-    if (mode !== 'edit') this.renderPreview({ immediate: true });
-    if (mode === 'edit') setTimeout(() => this.textarea.focus({ preventScroll: true }), 0);
+    if (previous && (pane !== oldPane || this.sourceVisible)) {
+      pane.scrollTop = relative * Math.max(0,pane.scrollHeight-pane.clientHeight);
+    }
+    if (this.previewing) requestAnimationFrame(()=>this.syncPreview(this.editor.scrollDOM));
+    this.onReadScroll();
     this.updateDockStatus();
     if (save) this.saveSettingsSoon();
   }
 
   applyAppearance() {
     this.zoomGroup?.refresh();
+    applyEditorTheme(this.editor,this.s.editorTheme);
     const st = this.article.style;
     st.setProperty('--md-font', FONT_STACKS[this.s.font] || FONT_STACKS.sans);
+    this.wrap.style.setProperty('--source-size', (this.s.size * .9) + 'px');
     st.setProperty('--md-size', this.s.size + 'px');
     st.setProperty('--md-max-w', WIDTH_PX[this.s.width] || WIDTH_PX.standard);
   }
@@ -586,12 +477,15 @@ class MarkdownApp {
   schedulePreviewRender() {
     clearTimeout(this.renderTimer);
     this.renderTimer = setTimeout(() => {
-      if (!this.destroyed && this.s.mode !== 'edit') this.renderPreview({ immediate: true });
+      if (!this.destroyed) this.renderPreview({ immediate: true });
     }, 100);
   }
 
   renderPreview() {
-    const res = renderMarkdown(this.source, { baseUrl: this.ctx.meta?.source || '' });
+    if (this.renderedSource === this.source) return;
+    const top = this.readPane.scrollTop;
+    const res = renderDocument(this.source, this.ctx.meta?.source || '');
+    this.renderedSource = this.source;
     this.headings = res.headings;
     this.frontmatter = res.frontmatter;
     this.stats = res.stats;
@@ -604,7 +498,8 @@ class MarkdownApp {
     }
 
     const tpl = document.createElement('template');
-    tpl.innerHTML = fmHtml + res.html;
+    tpl.innerHTML = fmHtml;
+    tpl.content.append(res.fragment);
     for (const srcEl of tpl.content.querySelectorAll('picture source[srcset]')) {
       const rawSrcset = srcEl.getAttribute('srcset') || '';
       srcEl.dataset.mdSrcset = rawSrcset;
@@ -642,6 +537,9 @@ class MarkdownApp {
       }
     }
     this.article.replaceChildren(tpl.content);
+    this.headingNodes = [...this.article.querySelectorAll('h1,h2,h3,h4,h5,h6')];
+    this.readPane.scrollTop = top;
+    this.drawn = drawDiagrams(this.article, this.diagrams).catch(e => console.warn('Diagram rendering failed', e));
     this.installResizableTables();
     this.paintSearchHighlights();
     this.refreshSidebar();
@@ -1098,18 +996,6 @@ class MarkdownApp {
     }
   }
 
-  syncScrollFrom(origin) {
-    if (!this.s.syncScroll || this.s.mode !== 'split') return;
-    if (this.syncingFrom && this.syncingFrom !== origin) return;
-    this.syncingFrom = origin;
-    const src = origin === 'edit' ? this.textarea : this.readPane;
-    const dst = origin === 'edit' ? this.readPane : this.textarea;
-    const maxSrc = Math.max(1, src.scrollHeight - src.clientHeight);
-    const maxDst = Math.max(1, dst.scrollHeight - dst.clientHeight);
-    dst.scrollTop = (src.scrollTop / maxSrc) * maxDst;
-    requestAnimationFrame(() => { if (this.syncingFrom === origin) this.syncingFrom = null; });
-  }
-
   onReadScroll() {
     cancelAnimationFrame(this.scrollTrackRaf);
     this.scrollTrackRaf = requestAnimationFrame(() => {
@@ -1119,32 +1005,64 @@ class MarkdownApp {
   }
 
   syncActiveHeading() {
-    let activeHd = this.headings[0] || null;
-    if (this.headings.length && this.readPane && this.article && this.s.mode !== 'edit') {
-      const top = this.readPane.getBoundingClientRect().top + 80;
-      for (const hd of this.headings) {
-        const el = this.article.querySelector('#' + CSS.escape(hd.id));
-        if (el && el.getBoundingClientRect().top <= top) activeHd = hd;
+    const editing = this.sourceVisible;
+    const pane = editing ? this.editor.scrollDOM : this.readPane;
+    if (!this.headings.length) { this.ctx.setSubtitle?.(''); return; }
+    const offset = Math.min(90, pane.clientHeight / 4);
+    const bottom = pane.scrollTop > 0 && pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 2;
+    let hd = this.headings[0];
+    if (bottom) hd = this.headings.at(-1);
+    else if (editing) {
+      // CodeMirror virtualizes offscreen lines. Resolve the viewport in source coordinates.
+      const block = this.editor.lineBlockAtHeight(Math.max(0, pane.scrollTop + offset - this.editor.documentPadding.top));
+      const line = this.editor.state.doc.lineAt(block.from).number;
+      hd = this.headings.findLast(item => item.line && item.line <= line) || hd;
+    } else {
+      const threshold = pane.getBoundingClientRect().top + offset;
+      let lo = 0, hi = Math.min(this.headingNodes.length, this.headings.length);
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (this.headingNodes[mid].getBoundingClientRect().top <= threshold) lo = mid + 1;
+        else hi = mid;
+      }
+      hd = this.headings[Math.max(0, lo - 1)];
+    }
+    this.ctx.setSubtitle?.(hd.text);
+    if (this.sbTab !== 'outline') return;
+    const current = this.outlineButtons?.get(hd.id);
+    if (!current || current.classList.contains('on')) return;
+    const previous = this.sbBody.querySelector('.toc-item.on');
+    previous?.classList.remove('on');
+    previous?.removeAttribute('aria-current');
+    current.classList.add('on');
+    current.setAttribute('aria-current', 'location');
+    const auto = new Set();
+    for (const node of this.sbBody.querySelectorAll('.toc-node.has-children')) {
+      const id = node.querySelector('.toc-item').dataset.id;
+      if (node.contains(current)) {
+        auto.add(id);
+        setTocNodeExpanded(node, true);
+      } else if (this.autoExpanded?.has(id) && !this.expandedOutlineIds.has(id)) {
+        setTocNodeExpanded(node, false);
       }
     }
-    this.ctx.setSubtitle?.(activeHd?.text || '');
-    if (this.sbTab !== 'outline' || this.ui.sidebar.hidden) return;
-    const activeId = activeHd?.id || '';
-    $$('.toc-item', this.sbBody).forEach((el) => el.classList.toggle('on', el.dataset.id === activeId));
+    this.autoExpanded = auto;
+    if (current.offsetWidth) current.scrollIntoView({block:'nearest',behavior:'instant'});
   }
 
   updateDockStatus() {
-    if (this.s.mode === 'edit' || document.activeElement === this.textarea) {
-      const pos = this.textarea?.selectionStart || 0;
-      const before = this.source.slice(0, pos);
-      const ln = (before.match(/\n/g) || []).length + 1;
-      const col = pos - before.lastIndexOf('\n');
+    if (this.sourceVisible) {
+      const {doc,selection} = this.editor.state;
+      const line = doc.lineAt(selection.main.head);
+      const ln = line.number, col = selection.main.head - line.from + 1;
+      this.heading.value = String(/^#{1,6}(?=\s)/.exec(line.text)?.[0].length || 0);
       this.dockStat.textContent = `Ln ${ln}, Col ${col} · ${this.stats.words.toLocaleString()} words`;
       this.dockProg.textContent = `${this.stats.readingMinutes} min`;
       return;
     }
-    const max = Math.max(0, this.readPane.scrollHeight - this.readPane.clientHeight);
-    const pct = max > 0 ? Math.round((this.readPane.scrollTop / max) * 100) : 100;
+    const pane = this.readPane;
+    const max = Math.max(0, pane.scrollHeight - pane.clientHeight);
+    const pct = max > 0 ? Math.round((pane.scrollTop / max) * 100) : 100;
     this.dockStat.textContent = `${this.stats.words.toLocaleString()} words · ${this.stats.readingMinutes} min read`;
     this.dockProg.textContent = `${pct}%`;
   }
@@ -1153,6 +1071,11 @@ class MarkdownApp {
   setSidebarTab(tab) {
     this.sbTab = tab;
     this.refreshSidebar();
+  }
+
+  searchDocument() {
+    if (!this.sourceVisible) return this.toggleSearch();
+    findSource(this.editor);
   }
 
   openSearch() {
@@ -1247,7 +1170,7 @@ class MarkdownApp {
 
     if (this.sbTab === 'outline') {
       if (!this.headings.length) {
-        B.append(h('div', { class: 'sb-empty' }, 'No headings found. Add # headings to build an outline.'));
+        B.append(h('div', { class: 'sb-empty' }, 'Use Heading styles in Edit to build your outline.'));
         return;
       }
       const nested = nestFlatToc(this.headings, (hd) => hd?.level || 1);
@@ -1259,11 +1182,14 @@ class MarkdownApp {
         getAttrs: (n) => ({ 'data-id': n.item.id }),
         getExtra: (n) => h('span', { class: 'pg' }, `H${n.item.level}`),
         onSelect: (n) => {
-          if (this.s.mode === 'edit') this.setMode('split');
+          if (this.sourceVisible && n.item.line) jumpToLine(this.editor, n.item.line);
+          if (this.sourceVisible && !this.previewing) return;
           const target = this.article.querySelector('#' + CSS.escape(n.item.id));
           target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
         },
       }));
+      this.outlineButtons = new Map([...B.querySelectorAll('.toc-item')].map(b => [b.dataset.id, b]));
+      this.syncActiveHeading();
     } else if (this.sbTab === 'search') {
       const pin = h('div', { class: 'sb-search-pin' });
       pin.append(findBar({
@@ -1365,7 +1291,7 @@ class MarkdownApp {
         type: 'button',
         role: 'radio',
         'aria-checked': 'false',
-        title: opt.id === 'adaptive' ? 'Auto (matches theme)' : opt.label,
+        title: opt.id === 'adaptive' ? 'Follow system appearance with white pages' : opt.label,
         onclick: async () => {
           const p = window.InkChrome?.setPageTheme?.(opt.id);
           syncUi();
@@ -1464,11 +1390,26 @@ class MarkdownApp {
       h('div', { class: 'tp-row' }, h('span', { class: 'tool-name' }, 'Width'),
         makeSeg('width', [['compact', 'Compact'], ['standard', 'Standard'], ['wide', 'Wide']], 'Page width')));
 
+    if (this.s.mode === 'edit') {
+      const picker = h('select', {class:'md-editor-theme','aria-label':'Editor theme'},
+        ...Object.keys(editorThemes).map(name => h('option', {value:name}, name)));
+      picker.onchange = () => {
+        this.s.editorTheme = picker.value;
+        applyEditorTheme(this.editor, picker.value);
+        this.saveSettingsSoon();
+      };
+      syncers.push(() => {
+        picker.value = Object.hasOwn(editorThemes,this.s.editorTheme) ? this.s.editorTheme : DEF.editorTheme;
+      });
+      scrollArea.append(h('label', {class:'tp-row'}, h('span',{class:'tool-name'},'Editor theme'), picker));
+    }
+
     const actions = h('div', { class: 'pop-actions' },
       h('button', {
         type: 'button',
         class: 'btn ghost mini',
         onclick: () => {
+          if (this.s.mode === 'edit') this.s.editorTheme = DEF.editorTheme;
           Object.assign(this.s, { font: DEF.font, size: DEF.size, width: DEF.width });
           this.applyAppearance();
           this.saveSettingsSoon();
@@ -1517,11 +1458,13 @@ class MarkdownApp {
 
   async save() {
     try {
-      await this.ctx.saveDocument?.(this.source, 'text/markdown');
-      this.savedSource = this.source;
-      this.setDirty(false);
-      toast('Saved Markdown', '', 1400);
+      const snapshot = this.source;
+      const message = await this.ctx.saveDocument(snapshot, 'text/markdown');
+      this.savedSource = snapshot;
+      this.setDirty(snapshot !== this.source);
+      toast(message, '', 1400);
     } catch (e) {
+      if (e.name === 'AbortError') return;
       toast('Save failed: ' + (e?.message || e), 'err');
     }
   }
@@ -1534,20 +1477,14 @@ class MarkdownApp {
       { icon: 'download', label: 'Download .md', run: () => downloadBlob(new Blob([this.source], { type: 'text/markdown' }), this.ctx.name.replace(/\.md$/i, '') + '.md') },
       { icon: 'download', label: 'Export HTML', run: () => this.exportHtml() },
       { icon: 'print', label: 'Print (Ctrl+P)', run: () => this.print() },
-      '-',
-      {
-        icon: 'scroll',
-        label: 'Sync scroll in Split view',
-        stay: true,
-        on: !!this.s.syncScroll,
-        run: (on) => { this.s.syncScroll = on; this.saveSettingsSoon(); },
-      },
     ];
   }
 
-  exportHtml() {
+  async exportHtml() {
+    this.renderPreview();
+    await this.drawn;
     const clone = this.article.cloneNode(true);
-    clone.querySelectorAll('.md-col-resizer').forEach((el) => el.remove());
+    clone.querySelectorAll('.md-col-resizer,.md-copy-btn,.md-h-anchor').forEach((el) => el.remove());
     clone.querySelectorAll('img[data-md-src]').forEach((img) => {
       if (img.src.startsWith('blob:') || !img.getAttribute('src')) img.setAttribute('src', img.dataset.mdSrc);
     });
@@ -1557,16 +1494,20 @@ class MarkdownApp {
     downloadBlob(new Blob([html], { type: 'text/html' }), this.ctx.name.replace(/\.\w+$/, '') + '.html');
   }
 
-  print() {
+  async print() {
+    this.renderPreview();
+    await this.drawn;
     const root = $('#print-root');
     if (!root) { window.print(); return; }
     const clone = this.article.cloneNode(true);
-    clone.querySelectorAll('.md-col-resizer').forEach((el) => el.remove());
+    clone.querySelectorAll('.md-col-resizer,.md-copy-btn,.md-h-anchor').forEach((el) => el.remove());
     root.innerHTML = `<article class="md-article md-print">${clone.innerHTML}</article>`;
     setTimeout(() => { window.print(); root.innerHTML = ''; }, 50);
   }
 
-  speak() {
+  async speak() {
+    this.renderPreview();
+    await this.drawn;
     const blocks = $$('h1,h2,h3,h4,p,li,blockquote', this.article)
       .map((el) => ({ el, text: el.textContent.trim() }))
       .filter((x) => x.text);
@@ -1581,6 +1522,12 @@ class MarkdownApp {
 
   async destroy() {
     this.destroyed = true;
+    this.editor.destroy();
+    this.palette.remove();
+    this.closeInsert?.();
+    this.insertDialog.remove();
+    this.layoutObserver.disconnect();
+    cancelAnimationFrame(this.syncFrame);
     this.imageHydrateSeq++;
     for (const url of new Set(this.imageUrlCache.values())) {
       try { URL.revokeObjectURL(url); } catch { /* ignore */ }

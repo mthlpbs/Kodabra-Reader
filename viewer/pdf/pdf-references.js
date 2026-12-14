@@ -112,6 +112,26 @@ export class PdfReferences {
       const [x2, y2] = this.app.toLocal({ clientX: r.right, clientY: r.bottom }, pv);
       return { x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x1 - x2), h: Math.abs(y1 - y2) };
     });
+    // Blend with the rendered ink, leaving the paper and selectable text layer intact.
+    const ink = h('div', { class: 'pdf-reference-ink ink-dark', 'aria-hidden': 'true' });
+    const tint = box => {
+      const mark = h('span', { class: 'pdf-reference-ink-box' });
+      setReferenceBounds(mark, box);
+      ink.append(mark);
+    };
+    // Native links may cover images or whole regions. Clip them to actual text runs.
+    if (native.length) {
+      for (const span of spans) {
+        if (!span.textContent.trim()) continue;
+        for (const b of boxesFor(span)) {
+          for (const { box } of native) {
+            if (overlap(b, box) <= 0 || b.y + b.h / 2 < box.y || b.y + b.h / 2 > box.y + box.h) continue;
+            const x = Math.max(b.x, box.x);
+            tint({ ...b, x, w: Math.min(b.x + b.w, box.x + box.w) - x });
+          }
+        }
+      }
+    }
     pv.referenceHits = [];
     const displayed = spans.map(span => this.app.textRuns.get(span)?.item);
     const tables = readTableLinks(displayed, pv.page.getViewport({ scale: 1 }));
@@ -153,12 +173,13 @@ export class PdfReferences {
           button.onfocus = () => { if (button.matches(':focus-visible')) this.schedulePreview(pv, item, button); };
           button.onblur = () => { if (this.previewAnchor === button) this.closePreview(); };
         }
+        tint(b);
         setReferenceBounds(button, b);
         pv.referenceHits.push({ ...b, pv, button, reference: item, primary: authored?.element || button });
         layer.append(button);
       }
     }
-    pv.inner.append(layer);
+    pv.inner.append(ink, layer);
   }
 
   hit(e) {

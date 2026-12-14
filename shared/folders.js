@@ -12,7 +12,6 @@ const FOLDER_PATHS_KEY = 'kodabraFolderPaths';
 const FOLDER_PATHS_LS_KEY = 'kodabra:folderPaths';
 
 const DB = 'inkwell';
-const STORE = 'files';
 const META = 'meta';
 const HANDLES = 'handles';
 const HISTORY = 'history';
@@ -20,16 +19,39 @@ export const THUMBS = 'thumbs';
 
 export function openInkwellDb() {
   return new Promise((res, rej) => {
-    const r = indexedDB.open(DB, 4);
+    const r = indexedDB.open(DB, 5);
     r.onupgradeneeded = () => {
       const db = r.result;
-      if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE);
+      // Version 4 stored full documents here. Drop only the extension's
+      // private copies. File handles refer to originals outside IndexedDB.
+      if (db.objectStoreNames.contains('files')) db.deleteObjectStore('files');
       if (!db.objectStoreNames.contains(META)) db.createObjectStore(META, { keyPath: 'id' });
       if (!db.objectStoreNames.contains(HANDLES)) db.createObjectStore(HANDLES);
       if (!db.objectStoreNames.contains(HISTORY)) db.createObjectStore(HISTORY, { keyPath: 'id' });
       if (!db.objectStoreNames.contains(THUMBS)) db.createObjectStore(THUMBS, { keyPath: 'k' });
+
+      // Remove library entries which depended entirely on a cached document.
+      const handles = r.transaction.objectStore(HANDLES);
+      const entries = r.transaction.objectStore(META).openCursor();
+      entries.onsuccess = () => {
+        const cursor = entries.result;
+        if (!cursor) return;
+        if (cursor.value.source) {
+          cursor.continue();
+          return;
+        }
+        const link = handles.getKey(cursor.primaryKey);
+        link.onsuccess = () => {
+          if (link.result === undefined) cursor.delete();
+          cursor.continue();
+        };
+      };
     };
-    r.onsuccess = () => res(r.result);
+    r.onsuccess = () => {
+      const db = r.result;
+      db.onversionchange = () => db.close();
+      res(db);
+    };
     r.onerror = () => rej(r.error);
   });
 }

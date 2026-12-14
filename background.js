@@ -1,10 +1,15 @@
+import { openInkwellDb } from './shared/folders.js';
+import { watchFileAccess } from './shared/file-access-return.js';
+import { onlineRules, onlineRuleIds } from './shared/online-files.js';
 // kodabra Reader — background service worker
 // Context menus, Google web translate, dictionary lookups, text-to-speech, PDF auto-open.
 
-import { effectiveReaderTheme, getSettings, setSettings } from './shared/settings.js';
+import { effectiveReaderTheme, getSettings, setSettings, initializeBrowserColors } from './shared/settings.js';
 import { canKeepLocalAddress } from './shared/original-file-address.js';
 import { warmShield, cosmeticCss, genericCss, filterUrls } from './lib/shield/engine.js';
 import { getElevenKey, synthesize, getSubscription, listSpeechModels, isFreePlan, limitReason, creditCost, resetDue } from './shared/eleven.js';
+
+watchFileAccess(chrome);
 
 /* ---------------- Context menus ---------------- */
 function createMenus() {
@@ -25,15 +30,24 @@ function createMenus() {
   });
 }
 
+// Run the storage migration even when the reader has not been opened yet.
+function upgradeLibrary() {
+  openInkwellDb().then(db => db.close()).catch(error => console.warn('Library upgrade failed', error));
+}
+chrome.runtime.onStartup.addListener(upgradeLibrary);
 chrome.runtime.onInstalled.addListener(async (details) => {
+  upgradeLibrary();
   createMenus();
-  await updatePdfRule();
+  if (details.reason === 'install') {
+    await initializeBrowserColors();
+    void chrome.tabs.create({ url: chrome.runtime.getURL('welcome/index.html') });
+  }
+  await updateOnlineRules();
   await dropNaturalVoices();
   // Pull the mirrored copy back into local storage if an update dropped it. Never write defaults here.
   if (details.reason === 'update') await getSettings();
-  if (details.reason === 'install') chrome.tabs.create({ url: chrome.runtime.getURL('viewer/viewer.html') });
 });
-chrome.runtime.onStartup.addListener(() => { createMenus(); updatePdfRule(); dropNaturalVoices(); });
+chrome.runtime.onStartup.addListener(() => { createMenus(); updateOnlineRules(); dropNaturalVoices(); });
 
 const viewerUrl = (file) => chrome.runtime.getURL('viewer/viewer.html') + (file ? '?file=' + encodeURIComponent(file) : '');
 
@@ -67,10 +81,9 @@ chrome.commands.onCommand.addListener((cmd) => {
 // PDFs stay at their own address. Chrome's Chat button is hidden on chrome-extension
 // pages, and a redirect used to replace the PDF URL with the viewer. The reader is
 // drawn over the PDF instead (content/pdf-host.js). Other formats still open in a tab.
-const RULE_ID = 1001;
 const pdfUrl = (url) => /^https?:\/\/.+\.pdf(\?|#|$)/i.test(url || '') || /^file:\/\/.+\.pdf(\?|#|$)/i.test(url || '');
 const inPlaceFileUrl = (url) => pdfUrl(url) || canKeepLocalAddress(url);
-const localReaderFileUrl = (url) => /^file:\/\/.+\.(?:epub|mobi|fb2|cbz|cbr|md|markdown|mdown|mkd|mkdn)(\?|#|$)/i.test(url || '');
+const localReaderFileUrl = (url) => /^file:\/\/.+\.(?:epub|mobi|prc|azw|fb2|fb2\.zip|fbz|cbz|cbr|cb7|md|markdown|mdown|mkd|mkdn)(\?|#|$)/i.test(url || '');
 const normPdf = (url) => {
   try {
     const u = new URL(url);
@@ -106,6 +119,9 @@ chrome.storage?.onChanged?.addListener((changes, area) => {
   if (area !== 'local' || !changes.settings?.newValue) return;
   const { oldValue, newValue } = changes.settings;
   autoOpenLocal = newValue.autoOpenPdf !== false;
+  if (oldValue?.autoOpenOnline !== newValue.autoOpenOnline || newValue.autoOpenOnline == null) {
+    void updateOnlineRules();
+  }
   const theme = readerTheme(effectiveReaderTheme(newValue));
   if (!oldValue || readerTheme(effectiveReaderTheme(oldValue)) !== theme) syncCompanionTheme(theme);
 });
@@ -129,9 +145,16 @@ function hasRecentLocalOpen(url) {
   return recentLocalOpens.has(normPdf(url));
 }
 
-async function updatePdfRule() {
-  try { await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds: [RULE_ID] }); }
-  catch (e) { console.warn('PDF rule update failed', e); }
+let pendingRules = Promise.resolve();
+function updateOnlineRules() {
+  // Serialize rapid setting changes so the final selection always wins.
+  pendingRules = pendingRules.then(async () => {
+    const settings = await getSettings();
+    const version = Number(navigator.userAgent.match(/Chrom(?:e|ium)\/(\d+)/)?.[1]);
+    const rules = settings.autoOpenOnline === false ? [] : onlineRules(viewerUrl(), version >= 128);
+    await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds: onlineRuleIds, addRules: rules });
+  }).catch(error => console.warn('Online file routing failed', error));
+  return pendingRules;
 }
 
 const forceReaderKey = (tabId) => 'kodabraForceUrl:' + tabId;
@@ -155,8 +178,8 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 async function openPageInPlace(tab, url) {
   if (inPlaceFileUrl(url) && tab?.id && !url.startsWith('chrome-extension:')) {
     try {
-      const { theme } = await getSettings();
-      await chrome.tabs.sendMessage(tab.id, { type: 'kodabra:showReader', theme: readerTheme(theme) });
+      const { theme, pageTheme } = await getSettings();
+      await chrome.tabs.sendMessage(tab.id, { type: 'kodabra:showReader', theme: readerTheme(theme), pageTheme });
       return;
     } catch { /* this page has no reader host */ }
   }
@@ -448,8 +471,8 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
           const forced = !!saved && normPdf(saved.url) === normPdf(url);
           return reply({
             ok: true,
-            show: s.autoOpenPdf !== false || forced,
-            theme: readerTheme(effectiveReaderTheme(s)),
+            show: forced || (/^https?:/i.test(url) ? s.autoOpenOnline !== false : s.autoOpenPdf !== false),
+            theme: readerTheme(effectiveReaderTheme(s)), pageTheme: s.pageTheme,
             id: forced ? saved.id : undefined,
           });
         }

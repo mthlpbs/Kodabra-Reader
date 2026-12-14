@@ -1,4 +1,8 @@
 #include "thumb_render.h"
+#include "badges_data.h"
+#include <shcore.h>
+#include <mutex>
+#include <span>
 #include "zip_reader.h"
 
 #include <memory>
@@ -1046,12 +1050,10 @@ bool ExtractFb2Cover(const uint8_t* bytes, size_t len, std::vector<uint8_t>& out
   return false;
 }
 
-bool RenderPdfPage1(const uint8_t* bytes, size_t len, uint32_t max_size, std::vector<uint8_t>& out_png) {
+static bool RenderPdf(const uint8_t* pdf_start, const uint8_t* pdf_end,
+                      const winrt::Windows::Storage::Streams::IRandomAccessStream& input,
+                      uint32_t max_size, std::vector<uint8_t>& out_png, bool& locked) {
   out_png.clear();
-  auto header_off = FindPdfHeaderOffset(bytes, len);
-  if (!header_off) return false;
-  const uint8_t* pdf_start = bytes + *header_off;
-  const uint8_t* pdf_end = bytes + len;
 
   // Explorer/dllhost calls IThumbnailProvider on an STA thread where C++/WinRT async .get()
   // throws E_ILLEGAL_METHOD_CALL. Run the WinRT PDF render inside a dedicated MTA worker thread.
@@ -1069,8 +1071,9 @@ bool RenderPdfPage1(const uint8_t* bytes, size_t len, uint32_t max_size, std::ve
       using namespace winrt::Windows::Storage::Streams;
       using namespace winrt::Windows::Data::Pdf;
 
-      InMemoryRandomAccessStream mem;
-      {
+      IRandomAccessStream mem = input;
+      if (!mem) {
+        mem = InMemoryRandomAccessStream();
         auto out_stream = mem.GetOutputStreamAt(0);
         DataWriter writer(out_stream);
         writer.WriteBytes(winrt::array_view<const uint8_t>(pdf_start, pdf_end));
@@ -1080,7 +1083,14 @@ bool RenderPdfPage1(const uint8_t* bytes, size_t len, uint32_t max_size, std::ve
       }
       mem.Seek(0);
 
-      auto doc = PdfDocument::LoadFromStreamAsync(mem).get();
+      PdfDocument doc{nullptr};
+      try {
+        doc = PdfDocument::LoadFromStreamAsync(mem).get();
+      } catch (const winrt::hresult_error& error) {
+        // Do not mistake a corrupt file, unsupported PDF, or I/O error for a lock.
+        locked = error.code() == HRESULT_FROM_WIN32(ERROR_WRONG_PASSWORD);
+        throw;
+      }
       if (doc && doc.PageCount() > 0) {
         auto page = doc.GetPage(0);
         auto sz = page.Size();
@@ -1118,13 +1128,89 @@ bool RenderPdfPage1(const uint8_t* bytes, size_t len, uint32_t max_size, std::ve
       winrt::uninit_apartment();
     }
   });
+  // An apartment-bound Explorer stream can dispatch reads back to this STA.
+  // Service COM calls while waiting for the PDF worker.
+  if (input) {
+    HANDLE thread = worker.native_handle();
+    DWORD index = 0;
+    CoWaitForMultipleHandles(COWAIT_DISPATCH_CALLS, INFINITE, 1, &thread, &index);
+  }
   worker.join();
   return ok;
 }
 
+bool RenderPdfPage1(const uint8_t* bytes, size_t len, uint32_t max_size, std::vector<uint8_t>& out_png, bool* is_locked) {
+  out_png.clear();
+  const auto offset = FindPdfHeaderOffset(bytes, len);
+  if (!offset) return false;
+  bool locked = false;
+  const bool rendered = RenderPdf(bytes + *offset, bytes + len, nullptr, max_size, out_png, locked);
+  if (is_locked) *is_locked = locked;
+  return rendered;
+}
+
+// Let Windows.Data.Pdf seek directly in Explorer's stream. This avoids reading
+// and copying the entire document into a vector and then a WinRT memory stream.
+static bool RenderPdfStream(IStream* stream, uint32_t cx, std::vector<uint8_t>& cover, bool& locked) {
+  using winrt::Windows::Storage::Streams::IRandomAccessStream;
+  IRandomAccessStream input{nullptr};
+  if (FAILED(stream->Seek({}, STREAM_SEEK_SET, nullptr)) ||
+      FAILED(CreateRandomAccessStreamOverStream(stream, BSOS_DEFAULT,
+             winrt::guid_of<IRandomAccessStream>(), winrt::put_abi(input)))) return false;
+  winrt::com_ptr<IAgileObject> agile = input.try_as<IAgileObject>();
+  if (!agile) return false;
+  return RenderPdf(nullptr, nullptr, input, cx, cover, locked);
+}
+
+namespace {
+std::span<const uint8_t> BadgeBytes(FormatKind kind) {
+  switch (kind) {
+    case FormatKind::Pdf: return kBadgePdf;
+    case FormatKind::Epub: return kBadgeEpub;
+    case FormatKind::Cbz: return kBadgeCbz;
+    case FormatKind::Cbr: return kBadgeCbr;
+    case FormatKind::Fb2: return kBadgeFb2;
+    case FormatKind::Mobi: return kBadgeMobi;
+    case FormatKind::Md: return kBadgeMd;
+  }
+  return {};
+}
+
+void PaintBadge(IWICImagingFactory* factory, FormatKind kind, uint32_t width, uint32_t height,
+                std::vector<uint8_t>& pixels) {
+  const uint32_t edge = std::min(width, height);
+  if (edge < 12) return;
+  const uint32_t inset = std::max(1u, edge / 24);
+  // Home tiles need a larger proportion of the cover for legible lettering.
+  const uint32_t size = std::min(edge - inset * 2, std::clamp((edge + 2) / 4, 16u, 128u));
+  struct Badge { uint32_t size = 0; std::vector<uint8_t> pixels; };
+  // Keep one scaled variant per format. Never cache document data in the DLL.
+  static Badge badges[static_cast<size_t>(FormatKind::Md) + 1];
+  static std::mutex guard;
+  std::lock_guard lock(guard);
+  auto& badge = badges[static_cast<size_t>(kind)];
+  if (badge.size != size) {
+    const auto png = BadgeBytes(kind);
+    uint32_t w, h;
+    badge.size = 0;
+    if (!DecodeBytesWithWic(factory, png.data(), png.size(), size, size, true, badge.pixels, w, h)) return;
+    badge.size = size;
+  }
+  // WIC and Explorer both use premultiplied BGRA. Preserve the folded corner.
+  for (uint32_t y = 0; y < size; ++y) {
+    for (uint32_t x = 0; x < size; ++x) {
+      const auto* src = &badge.pixels[4 * (y * size + x)];
+      auto* dst = &pixels[4 * ((y + inset) * width + x + inset)];
+      for (int c = 0; c < 4; ++c)
+        dst[c] = static_cast<uint8_t>(src[c] + (dst[c] * (255 - src[3]) + 127) / 255);
+    }
+  }
+}
+}  // namespace
+
 bool ComposeThumbnailFromCoverBytes(const uint8_t* cover_bytes, size_t cover_len,
-                                    uint32_t cx, HBITMAP* phbmp) {
-  if (!cover_bytes || cover_len == 0 || cx == 0 || !phbmp) return false;
+                                    uint32_t cx, HBITMAP* phbmp, std::optional<FormatKind> badge) {
+  if (!cover_bytes || cover_len == 0 || cx < 8 || cx > 4096 || !phbmp) return false;
   *phbmp = nullptr;
 
   HRESULT com_hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -1139,6 +1225,7 @@ bool ComposeThumbnailFromCoverBytes(const uint8_t* cover_bytes, size_t cover_len
       uint32_t width = 0, height = 0;
       if (DecodeBytesWithWic(factory.ptr, cover_bytes, cover_len, cx, cx, false,
                              pixels, width, height)) {
+        if (badge) PaintBadge(factory.ptr, *badge, width, height, pixels);
         BITMAPINFO bmi{};
         bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
         bmi.bmiHeader.biWidth = static_cast<LONG>(width);
@@ -1174,7 +1261,7 @@ bool RenderThumbnailFromReader(const kodabra_zip::ByteReader& reader, std::strin
 
   std::optional<FormatKind> resolved_fmt;
   std::vector<uint8_t> cover;
-  bool got_cover = false;
+  bool got_cover = false, locked = false;
 
   const auto ext_fmt = FormatFromExtension(hint_ext);
   const bool is_zip = head.size() >= 2 && head[0] == 'P' && head[1] == 'K';
@@ -1182,9 +1269,16 @@ bool RenderThumbnailFromReader(const kodabra_zip::ByteReader& reader, std::strin
 
   if (!is_zip && !is_rar && FindPdfHeaderOffset(head.data(), head.size()).has_value()) {
     resolved_fmt = FormatKind::Pdf;
+    // For small documents one sequential read costs less than repeated
+    // cross-apartment seeks. Stream large PDFs to bound the working set.
+    constexpr uint64_t kStreamPdfThreshold = 32ull * 1024 * 1024;
+    if (reader.size >= kStreamPdfThreshold && reader.read_at == StreamReadAt &&
+        FindPdfHeaderOffset(head.data(), head.size()) == 0) {
+      got_cover = RenderPdfStream(static_cast<IStreamReaderCtx*>(reader.ctx)->stream, cx, cover, locked);
+    }
     std::vector<uint8_t> full;
-    if (ReadWholeReader(reader, kMaxFullStreamBytes, full)) {
-      got_cover = RenderPdfPage1(full.data(), full.size(), cx, cover);
+    if (!locked && !got_cover && ReadWholeReader(reader, kMaxFullStreamBytes, full)) {
+      got_cover = RenderPdfPage1(full.data(), full.size(), cx, cover, &locked);
     }
   } else if (!is_zip && !is_rar && head.size() > 68 &&
              (std::memcmp(head.data() + 60, "BOOKMOBI", 8) == 0 ||
@@ -1241,7 +1335,7 @@ bool RenderThumbnailFromReader(const kodabra_zip::ByteReader& reader, std::strin
       }
     }
     if (!got_cover && (!resolved_fmt || resolved_fmt == FormatKind::Cbz || resolved_fmt == FormatKind::Cbr)) {
-      resolved_fmt = FormatKind::Cbz;
+      resolved_fmt = ext_fmt == FormatKind::Cbr ? FormatKind::Cbr : FormatKind::Cbz;
       got_cover = ExtractSystemArchiveCover(reader, true, cover);
     }
   } else if (ContainsLower(std::string_view(reinterpret_cast<const char*>(head.data()), head.size()), "<fictionbook")) {
@@ -1257,7 +1351,7 @@ bool RenderThumbnailFromReader(const kodabra_zip::ByteReader& reader, std::strin
       switch (*resolved_fmt) {
         case FormatKind::Pdf:
           if (ReadWholeReader(reader, kMaxFullStreamBytes, full)) {
-            got_cover = RenderPdfPage1(full.data(), full.size(), cx, cover);
+            got_cover = RenderPdfPage1(full.data(), full.size(), cx, cover, &locked);
           }
           break;
         case FormatKind::Mobi:
@@ -1279,8 +1373,9 @@ bool RenderThumbnailFromReader(const kodabra_zip::ByteReader& reader, std::strin
     }
   }
 
+  if (locked) return ComposeThumbnailFromCoverBytes(kLockedPdf, kLockedPdfLen, cx, phbmp);
   if (!resolved_fmt || !got_cover || cover.empty()) return false;
-  return ComposeThumbnailFromCoverBytes(cover.data(), cover.size(), cx, phbmp);
+  return ComposeThumbnailFromCoverBytes(cover.data(), cover.size(), cx, phbmp, resolved_fmt);
 }
 
 bool RenderThumbnailFromStream(IStream* stream, uint64_t stream_size, std::string_view hint_ext,

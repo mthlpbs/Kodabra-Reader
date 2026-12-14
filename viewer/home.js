@@ -1,3 +1,5 @@
+import { showPdfAction } from './pdf/pdf-actions.js';
+import { previewFor, isFilePreview } from './file-preview.js';
 import { $, $$, h, icon, esc, toast, loading, modal, prompt as promptDialog, showMenu, hideMenu, Library, HistoryStore, formatIconUrl, openSettingsPanel } from './util.js';
 import { formatSourcePath } from './source-path.js';
 import { readFileProperties, showDocumentProperties } from './document-properties.js';
@@ -76,8 +78,7 @@ function applyFolderPeek(tileEl, peek) {
   iconBox.querySelector('.dir-front-rim')?.setAttribute('d', OPEN_FLAP_RIM);
 }
 
-const VIEW_MODE_KEY = 'kodabra:homeViewMode';
-const SORT_KEY = 'kodabra:homeSort';
+const DIRECTORY_PREFS = 'kodabra:directory:';
 const VALID_SORTS = new Set(['recent', 'name', 'format', 'size']);
 const SORT_LABELS = { recent: 'Recent', name: 'Name', format: 'Type', size: 'Size' };
 
@@ -100,19 +101,40 @@ function formatBadgeHtml(format) {
   return url ? `<img class="fmt-badge" src="${url}" alt="${label}">` : `<span class="fmt">${label}</span>`;
 }
 
+function coverHtml(item, src) {
+  if (isFilePreview(src)) {
+    const label = item.format === 'pdf' ? 'Password-protected PDF' : item.format.toUpperCase();
+    return '<img class="cover-img file-preview" src="' + esc(src) + '" alt="' + label + '">';
+  }
+  if (!src) return '<div class="file-preview blank-sheet">' + formatBadgeHtml(item.format) + '</div>';
+  return '<img class="cover-img" src="' + esc(src) + '" alt="">' + formatBadgeHtml(item.format);
+}
+
+function replaceCover(slot, item, src) {
+  slot.querySelectorAll('.cover-img,.blank-sheet,.fmt-badge,.fmt').forEach(node => node.remove());
+  slot.classList.remove('is-landscape');
+  slot.style.aspectRatio = '';
+  slot.insertAdjacentHTML('afterbegin', coverHtml(item, src));
+  const img = slot.querySelector('.cover-img');
+  if (img) syncCoverOrientation(slot, img);
+}
+
 function rowThumbHtml(item) {
+  const src = previewFor(item);
+  if (isFilePreview(src)) return '<div class="home-row-thumb is-icon">' + coverHtml(item, src) + '</div>';
   if (item.cover) {
     return `<div class="home-row-thumb"><img src="${esc(item.cover)}" alt=""></div>`;
   }
-  const url = formatIconUrl(item.format);
-  if (url) {
-    return `<div class="home-row-thumb is-icon"><img src="${url}" alt="${esc((item.format || '').toUpperCase())}"></div>`;
-  }
-  return `<div class="home-row-thumb">${icon('file')}</div>`;
+  return '<div class="home-row-thumb is-icon">' + coverHtml(item, '') + '</div>';
 }
 
 function syncCoverOrientation(coverEl, imgEl) {
   if (!coverEl || !imgEl) return;
+  imgEl.addEventListener('error', () => {
+    if (!coverEl.contains(imgEl)) return;
+    const format = coverEl.querySelector('.fmt-badge')?.alt || imgEl.alt;
+    replaceCover(coverEl, { format: format.toLowerCase() }, '');
+  }, { once: true });
   const apply = () => {
     const w = imgEl.naturalWidth || 0;
     const hPx = imgEl.naturalHeight || 0;
@@ -147,14 +169,25 @@ function syncRowThumbOrientation(container) {
 export function initHome(actions) {
   let activeView = 'library'; // 'library' | 'history' | 'folder'
   let viewMode = 'grid';
-  let sortBy = 'recent';
+  let sortBy = 'name';
   let searchQuery = '';
-  try {
-    const vm = localStorage.getItem(VIEW_MODE_KEY);
-    if (vm === 'grid' || vm === 'list') viewMode = vm;
-    const sb = localStorage.getItem(SORT_KEY);
-    if (sb && VALID_SORTS.has(sb)) sortBy = sb;
-  } catch {}
+  let currentDirectory = '';
+
+  function restoreDirectory() {
+    const path = activeView === 'folder'
+      ? [selectedRootKey, ...folderStack.slice(1).map(entry => entry.name)] : [];
+    const key = DIRECTORY_PREFS + JSON.stringify([activeView, ...path]);
+    if (key === currentDirectory) return;
+    currentDirectory = key;
+    let prefs;
+    try { prefs = JSON.parse(localStorage.getItem(key)); } catch {}
+    viewMode = prefs?.viewMode === 'list' ? 'list' : 'grid';
+    sortBy = VALID_SORTS.has(prefs?.sortBy) ? prefs.sortBy : 'name';
+  }
+
+  function saveDirectory() {
+    try { localStorage.setItem(currentDirectory, JSON.stringify({ viewMode, sortBy })); } catch {}
+  }
 
   let folders = [];
   let libraryItems = [];
@@ -355,43 +388,45 @@ export function initHome(actions) {
   }
 
   /* ---------------- Data Opening & Actions ---------------- */
-  async function openItemRecord(m) {
-    if (!m) return;
-    teardownThumbWork();
+  const opening = new Set();
+  async function openItemRecord(m, pdfAction) {
+    if (!m || opening.has(m.id)) return;
+    opening.add(m.id);
+    const history = activeView === 'history';
+    const remove = {
+      label: history ? 'Remove from history' : 'Remove from library',
+      run: async () => {
+        await (history ? HistoryStore : Library).remove(m.id);
+        await render();
+      },
+    };
     loading(true, 'Opening in Kodabra Reader…', { filename: m.name });
     try {
-      if (await actions.openInPlace(m)) return;
-      const blob = await Library.get(m.id);
-      if (blob) {
-        return await actions.openBuffer(blob, m.name, {
-          libId: m.id,
-          source: m.source,
-          displayPath: m.displayPath || '',
-        });
-      }
+      if (!pdfAction && await actions.openInPlace(m)) return;
       const handle = await Library.getHandle(m.id);
-      if (handle && await actions.openFromHandle(handle, m)) return;
-      if (m.source) return await actions.openUrl(m.source);
-      toast('This file is no longer stored — please open it again.', 'err');
+      if (handle && await actions.openFromHandle(handle, m, { pdfAction })) return;
+      if (m.source) return await actions.openUrl(m.source, '', { libId: m.id, remove, pdfAction });
+      await actions.fileUnavailable(m.name, { remove });
     } finally {
+      opening.delete(m.id);
       loading(false);
     }
   }
 
-  async function openFolderFileEntry(entry) {
+  async function openFolderFileEntry(entry, pdfAction) {
     teardownThumbWork();
     const dirHandle = folderStack.at(-1)?.handle || null;
     const { relPath, fullFileUrl } = currentFolderFileContext(entry);
     loading(true, 'Opening in Kodabra Reader…', { filename: entry.name });
     try {
-      if (fullFileUrl && (entry.format === 'pdf' || entry.format === 'txt')) {
+      if (!pdfAction && fullFileUrl && (entry.format === 'pdf' || entry.format === 'txt')) {
         if (await actions.openInPlace({ source: fullFileUrl, format: entry.format })) return;
       }
       if (entry.fileUrl && !entry.handle) {
         const res = await fetch(entry.fileUrl, { cache: 'no-store' });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         await actions.openBuffer(res, entry.name, {
-          source: fullFileUrl,
+          source: fullFileUrl, pdfAction,
           displayPath: relPath,
         });
         return;
@@ -400,7 +435,7 @@ export function initHome(actions) {
       await actions.openBuffer(file, file.name, {
         handle: entry.handle,
         dirHandle,
-        source: fullFileUrl,
+        source: fullFileUrl, pdfAction,
         displayPath: relPath,
         lastModified: file.lastModified,
       });
@@ -410,14 +445,17 @@ export function initHome(actions) {
           const res = await fetch(entry.fileUrl, { cache: 'no-store' });
           if (res.ok) {
             await actions.openBuffer(res, entry.name, {
-              source: fullFileUrl,
+              source: fullFileUrl, pdfAction,
               displayPath: relPath,
             });
             return;
           }
         } catch { /* fall through to toast */ }
       }
-      toast('Could not open file: ' + (e?.message || e), 'err');
+      await actions.fileUnavailable(entry.name, {
+        checkAccess: !entry.handle && /^file:/i.test(entry.fileUrl),
+        refresh: () => loadCurrentFolder(),
+      });
     } finally {
       loading(false);
     }
@@ -438,9 +476,8 @@ export function initHome(actions) {
   function showDetailsModal(m) {
     m = { ...libraryItems.find(({ id }) => id === m.id), ...m };
     return showFileProperties(m, async (signal) => {
-      const blob = await Library.get(m.id);
-      const handle = blob ? null : await Library.getHandle(m.id);
-      return blob || getPropertiesFile(handle, m.source, signal);
+      const handle = await Library.getHandle(m.id);
+      return getPropertiesFile(handle, m.source, signal);
     });
   }
 
@@ -450,7 +487,7 @@ export function initHome(actions) {
       catch (error) { if (!source) throw error; }
     }
     if (!source) throw new Error('File is unavailable');
-    const response = await fetch(source, { signal });
+    const response = await fetch(source, { signal, cache: 'no-store' });
     if (!response.ok) throw new Error('Could not read file');
     return response.blob();
   }
@@ -645,6 +682,84 @@ export function initHome(actions) {
   }
 
   /* ---------------- Header, Controls & Rail Rendering ---------------- */
+  const orderKey = 'kodabra:home-folder-order';
+  const horizontalRail = matchMedia('(max-width:760px)');
+  function orderedFolders(items) {
+    // listFolders supplies alphabetical order for folders added since the last move.
+    try {
+      const keys = JSON.parse(localStorage.getItem(orderKey));
+      if (!Array.isArray(keys)) return items;
+      const rank = new Map(keys.map((key, index) => [key, index]));
+      return items.sort((a, b) => (rank.get(a.key) ?? keys.length) - (rank.get(b.key) ?? keys.length));
+    } catch { return items; }
+  }
+
+  function moveFolder(key, index) {
+    const from = folders.findIndex(f => f.key === key);
+    if (from < 0 || index < 0 || index >= folders.length || index === from) return;
+    const next = folders.slice();
+    next.splice(index, 0, next.splice(from, 1)[0]);
+    try { localStorage.setItem(orderKey, JSON.stringify(next.map(f => f.key))); }
+    catch { toast('Could not save the folder order.', 'err'); return; }
+    folders = next;
+    const row = railFolders.children[from];
+    railFolders.insertBefore(row, railFolders.children[index + (from < index ? 1 : 0)] || null);
+    row.focus({ preventScroll: true });
+    row.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
+  let draggedRow, marker;
+  function clearDrag() {
+    draggedRow?.classList.remove('dragging');
+    marker?.removeAttribute('data-insert');
+    draggedRow = marker = null;
+  }
+  railFolders.addEventListener('dragstart', e => {
+    const row = e.target.closest('[data-folder-key]');
+    if (!row || folders.length < 2) return;
+    draggedRow = row;
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('application/x-kodabra-folder', row.dataset.folderKey);
+    row.classList.add('dragging');
+  });
+  railFolders.addEventListener('dragover', e => {
+    if (!draggedRow) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'move';
+    const row = e.target.closest('[data-folder-key]');
+    if (!row) return;
+    const rect = row.getBoundingClientRect();
+    const after = horizontalRail.matches ? e.clientX > rect.left + rect.width / 2 : e.clientY > rect.top + rect.height / 2;
+    if (marker !== row) marker?.removeAttribute('data-insert');
+    marker = row;
+    row.dataset.insert = after ? 'after' : 'before';
+  });
+  railFolders.addEventListener('dragleave', e => {
+    if (!railFolders.contains(e.relatedTarget)) marker?.removeAttribute('data-insert');
+  });
+  railFolders.addEventListener('dragend', clearDrag);
+  railFolders.addEventListener('drop', e => {
+    if (!draggedRow) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const key = draggedRow.dataset.folderKey;
+    const remaining = [...railFolders.children].filter(row => row !== draggedRow);
+    const target = remaining.indexOf(marker);
+    const side = marker?.dataset.insert;
+    clearDrag();
+    if (target >= 0 && side) moveFolder(key, target + (side === 'after' ? 1 : 0));
+  });
+  railFolders.addEventListener('keydown', e => {
+    if (!e.altKey || !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
+    e.preventDefault();
+    const key = e.target.dataset.folderKey;
+    moveFolder(key, folders.findIndex(f => f.key === key) + (e.key === 'ArrowUp' ? -1 : 1));
+  });
+  addEventListener('storage', e => {
+    if (e.key === orderKey) void refreshSidebarLists();
+  });
+
   async function refreshSidebarLists() {
     const [lib, hist, flds] = await Promise.all([
       Library.list().catch(() => []),
@@ -653,7 +768,7 @@ export function initHome(actions) {
     ]);
     libraryItems = lib;
     historyItems = hist;
-    folders = flds;
+    folders = orderedFolders(flds);
 
     if (railLibCount) railLibCount.textContent = String(libraryItems.length);
     if (railHistCount) railHistCount.textContent = String(historyItems.length);
@@ -667,6 +782,7 @@ export function initHome(actions) {
     }
 
     if (railFolders) {
+      clearDrag();
       railFolders.replaceChildren();
       if (!folders.length) {
         railFolders.append(h('div', { class: 'rail-folders-empty' }, 'No folders added. Click + or add in Settings.'));
@@ -677,7 +793,9 @@ export function initHome(actions) {
             type: 'button',
             class: 'rail-folder-row' + (on ? ' on' : ''),
             'data-folder-key': f.key,
-            title: f.name,
+            draggable: String(folders.length > 1),
+            'aria-keyshortcuts': 'Alt+ArrowUp Alt+ArrowDown',
+            title: folders.length > 1 ? f.name + ' · Drag to reorder' : f.name,
             onclick: () => selectFolder(f),
           },
             h('span', { html: icon('folder') }),
@@ -692,7 +810,7 @@ export function initHome(actions) {
 
   function setViewMode(nextMode) {
     viewMode = nextMode === 'list' ? 'list' : 'grid';
-    try { localStorage.setItem(VIEW_MODE_KEY, viewMode); } catch {}
+    saveDirectory();
     paintHeaderAndControls();
     paintContent();
   }
@@ -700,7 +818,7 @@ export function initHome(actions) {
   function setSortBy(nextSort) {
     if (!VALID_SORTS.has(nextSort)) return;
     sortBy = nextSort;
-    try { localStorage.setItem(SORT_KEY, sortBy); } catch {}
+    saveDirectory();
     paintHeaderAndControls();
     paintContent();
   }
@@ -720,17 +838,26 @@ export function initHome(actions) {
     }
   }
 
+  // Directory rows always sort by name. Keep the saved file layout intact
+  // so it returns when the directory contains supported files again.
+  function foldersOnly() {
+    return activeView === 'folder' && rawDirEntries.length > 0 &&
+      rawDirEntries.every(entry => entry.kind === 'directory');
+  }
+
   function paintHeaderAndControls() {
-    if (sortLbl) sortLbl.textContent = SORT_LABELS[sortBy] || 'Recent';
+    restoreDirectory();
+    const hideFileControls = activeView === 'history' || foldersOnly();
+    if (sortLbl) sortLbl.textContent = SORT_LABELS[sortBy] || 'Name';
     if (viewToggle) {
       for (const b of $$('[data-mode]', viewToggle)) {
         const on = b.dataset.mode === viewMode;
         b.classList.toggle('on', on);
         b.setAttribute('aria-pressed', String(on));
       }
-      viewToggle.hidden = activeView === 'history';
+      viewToggle.hidden = hideFileControls;
     }
-    if (sortBtn) sortBtn.hidden = activeView === 'history';
+    if (sortBtn) sortBtn.hidden = hideFileControls;
 
     if (activeView === 'folder' && folderStack.length) {
       if (homeTitle) homeTitle.hidden = true;
@@ -832,6 +959,37 @@ export function initHome(actions) {
       String(m.source || '').toLowerCase().includes(q));
   }
 
+  function detailsList() {
+    const list = h('div', { class: 'home-list home-details' });
+    const head = h('div', { class: 'details-head' });
+    for (const [key, label] of [['name', 'Name'], ['recent', activeView === 'folder' ? 'Date modified' : 'Last opened'], ['format', 'Type'], ['size', 'Size']]) {
+      const active = key === sortBy;
+      const descending = key === 'size' || key === 'recent';
+      head.append(h('button', { type: 'button', class: active ? 'on' : '',
+        'aria-pressed': String(active),
+        'aria-label': active ? label + (descending ? ', descending' : ', ascending') : label,
+        onclick: () => setSortBy(key) },
+        label, active ? h('span', { 'aria-hidden': 'true', html: icon(descending ? 'down' : 'up') }) : null));
+    }
+    list.append(head);
+    return list;
+  }
+
+  function detailsRow(item, thumb, attrs, menu) {
+    const folder = item.kind === 'directory';
+    const date = activeView === 'folder' ? item.lastModified : item.opened;
+    const pct = Math.round((item.progress || 0) * 100);
+    return h('div', { class: 'home-row', title: item.name, ...attrs },
+      h('div', { class: 'details-name' }, thumb,
+        h('span', { class: 'home-row-title' }, item.title || item.name),
+        pct ? h('span', { class: 'home-prog-pill' }, pct + '%') : null),
+      h('span', {}, date ? new Date(date).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' }) : '—'),
+      h('span', {}, folder ? 'Folder' : (item.format || '').toUpperCase()),
+      h('span', {}, folder ? '' : item.size === 0 ? '0 KB' : formatSize(item.size)),
+      menu ? h('button', { type: 'button', class: 'ib row-more', title: 'More options', html: icon('more'),
+        onclick: e => { e.stopPropagation(); menu(e.clientX, e.clientY, item); } }) : null);
+  }
+
   function renderLibraryContent() {
     const filtered = sortItems(filterItems(libraryItems), 'opened');
     if (!libraryItems.length) {
@@ -853,25 +1011,10 @@ export function initHome(actions) {
     }
 
     if (viewMode === 'list') {
-      const list = h('div', { class: 'home-list' });
+      const list = detailsList();
       for (const m of filtered) {
-        const pct = Math.round((m.progress || 0) * 100);
-        const sub = [m.author || '', (m.format || '').toUpperCase(), formatSize(m.size)].filter(Boolean).join(' · ');
-        const row = h('div', { class: 'home-row', 'data-lib-id': m.id, title: m.name, onclick: () => void openItemRecord(m) },
-          h('div', { html: rowThumbHtml(m) }),
-          h('div', { class: 'home-row-main' },
-            h('div', { class: 'home-row-title' }, m.title || m.name),
-            h('div', { class: 'home-row-sub' }, sub)),
-          h('div', { class: 'home-row-meta' },
-            pct ? h('span', { class: 'home-prog-pill' }, `${pct}%`) : null,
-            h('span', {}, formatClockTime(m.opened, false)),
-            h('button', {
-              type: 'button',
-              class: 'ib row-more',
-              title: 'More options',
-              html: icon('more'),
-              onclick: (e) => { e.stopPropagation(); showLibraryMenu(e.clientX, e.clientY, m); },
-            })));
+        const row = detailsRow(m, h('div', { html: rowThumbHtml(m) }),
+          { 'data-lib-id': m.id, onclick: () => void openItemRecord(m) }, showLibraryMenu);
         syncRowThumbOrientation(row);
         list.append(row);
       }
@@ -884,8 +1027,7 @@ export function initHome(actions) {
       const pct = Math.round((m.progress || 0) * 100);
       const coverEl = h('div', {
         class: 'cover',
-        html: (m.cover ? `<img src="${esc(m.cover)}" alt="">` : `<div class="ph">${esc(m.title || m.name)}</div>`) +
-          formatBadgeHtml(m.format) + (pct ? `<div class="prog"><i style="width:${pct}%"></i></div>` : ''),
+        html: coverHtml(m, previewFor(m)) + (pct ? `<div class="prog"><i style="width:${pct}%"></i></div>` : ''),
       },
         h('button', {
           type: 'button',
@@ -1115,38 +1257,24 @@ export function initHome(actions) {
       return stage;
     };
 
-    if (viewMode === 'list') {
-      const list = h('div', { class: 'home-list' });
+    if (viewMode === 'list' && !foldersOnly()) {
+      const list = detailsList();
       visibleEntries.forEach((entry, idx) => {
         if (entry.kind === 'directory') {
-          list.append(h('div', {
-            class: 'home-row',
-            'data-dir-idx': String(idx),
-            onclick: () => pushDir(entry),
-          },
-            folderIcon(entry, 'home-row-thumb is-icon is-folder'),
-            h('div', { class: 'home-row-main' },
-              h('div', { class: 'home-row-title' }, entry.name),
-              h('div', { class: 'home-row-sub' }, 'Folder')),
-            h('div', { class: 'home-row-meta' }, h('span', { html: icon('right') }))));
-        } else {
-          const ic = formatIconUrl(entry.format);
-          const sub = [(entry.format || '').toUpperCase(), formatSize(entry.size)].filter(Boolean).join(' · ');
-          list.append(h('div', {
-            class: 'home-row',
-            'data-file-idx': String(idx),
-            onclick: () => void openFolderFileEntry(entry),
-          },
-            h('div', {
-              class: 'home-row-thumb is-icon',
-              html: ic ? `<img src="${ic}" alt="${esc((entry.format || '').toUpperCase())}">` : icon('file'),
-            }),
-            h('div', { class: 'home-row-main' },
-              h('div', { class: 'home-row-title' }, entry.name),
-              h('div', { class: 'home-row-sub' }, sub)),
-            h('div', { class: 'home-row-meta' },
-              h('span', {}, formatClockTime(entry.lastModified, false)))));
+          list.append(detailsRow(entry, folderIcon(entry, 'home-row-thumb is-icon is-folder'),
+            { 'data-dir-idx': String(idx), onclick: () => pushDir(entry) }));
+          return;
         }
+        const existing = getSyncThumb(entry, libraryItems);
+        const thumb = h('div', { html: rowThumbHtml({ ...entry, cover: existing }) });
+        if (!existing) {
+          pendingThumbs.set(thumb, async () => {
+            const cover = await getOrExtractThumb(entry, { libraryItems, signal }).catch(() => null);
+            if (cover && !signal.aborted && thumb.isConnected) thumb.innerHTML = rowThumbHtml({ ...entry, cover });
+          });
+        }
+        list.append(detailsRow(entry, thumb,
+          { 'data-file-idx': String(idx), onclick: () => void openFolderFileEntry(entry) }, showFileEntryMenu));
       });
       homeContent.append(list);
       observeFolderThumbs(pendingThumbs);
@@ -1193,9 +1321,7 @@ export function initHome(actions) {
         const sub = [(entry.format || '').toUpperCase(), formatSize(entry.size)].filter(Boolean).join(' · ');
         const coverEl = h('div', {
           class: 'cover',
-          html: (existingCover
-            ? `<img class="cover-img" src="${esc(existingCover)}" alt="">`
-            : `<div class="ph">${esc(entry.name)}</div>`) + formatBadgeHtml(entry.format),
+          html: coverHtml(entry, existingCover),
         },
           h('button', {
             type: 'button',
@@ -1218,14 +1344,9 @@ export function initHome(actions) {
         fileGrid.append(card);
         if (existingCover === undefined) {
           pendingThumbs.set(card, async () => {
-            const cover = await getOrExtractThumb(entry, { libraryItems, signal });
+            const cover = await getOrExtractThumb(entry, { libraryItems, signal }).catch(() => null);
             if (signal?.aborted || !cover || !coverEl.isConnected) return;
-            coverEl.querySelector('.ph')?.remove();
-            if (!coverEl.querySelector('.cover-img')) {
-              const imgEl = h('img', { class: 'cover-img', src: cover, alt: '' });
-              coverEl.prepend(imgEl);
-              syncCoverOrientation(coverEl, imgEl);
-            }
+            replaceCover(coverEl, entry, cover);
           });
         }
       }
@@ -1255,6 +1376,35 @@ export function initHome(actions) {
     }
   }
 
+  // Repair visible records from authorized local sources.
+  function fillMissingCovers() {
+    const signal = thumbAbort.signal;
+    const jobs = new Map();
+    const items = activeView === 'history' ? historyItems : libraryItems;
+    for (const el of homeContent.querySelectorAll('[data-lib-id], [data-hist-id]')) {
+      const item = items.find(m => m.id === (el.dataset.libId || el.dataset.histId));
+      if (!item || previewFor(item)) continue;
+      jobs.set(el, async () => {
+        const cover = await getOrExtractThumb(item, { signal, readFile: async () => {
+          const handle = await Library.getHandle(item.id);
+          const local = /^file:/i.test(item.source) ? item.source : '';
+          return handle || local ? getPropertiesFile(handle, local, signal) : null;
+        } }).catch(() => '');
+        if (!cover || signal.aborted || !el.isConnected) return;
+        item.cover = cover;
+        const slot = el.querySelector('.cover');
+        if (slot) {
+          replaceCover(slot, item, cover);
+        } else {
+          const row = el.querySelector('.home-row-thumb');
+          if (row) row.outerHTML = rowThumbHtml(item);
+        }
+        await Library.update(item.id, { cover }).catch(() => {});
+      });
+    }
+    observeFolderThumbs(jobs);
+  }
+
   function paintContent() {
     if (!homeContent) return;
     teardownThumbWork();
@@ -1263,6 +1413,7 @@ export function initHome(actions) {
     if (activeView === 'history') renderHistoryContent();
     else if (activeView === 'folder') renderFolderContent();
     else renderLibraryContent();
+    if (activeView !== 'folder') fillMissingCovers();
   }
 
   async function render() {
@@ -1329,6 +1480,9 @@ export function initHome(actions) {
     const pathText = formatSourcePath(m.source || '') || m.source || '';
     showMenu(x, y, [
       { icon: 'book', label: 'Open', run: () => void openItemRecord(m) },
+      ...(m.format === 'pdf' ? [{
+        icon: 'edit', label: 'Edit PDF metadata…', run: () => openItemRecord(m, 'metadata'),
+      }] : []),
       { icon: 'external', label: 'Open in new tab', run: () => void openInNewTab(m) },
       ...(pathText ? [{ icon: 'copy', label: 'Copy file path', run: () => { navigator.clipboard?.writeText(pathText).catch(() => {}); toast('Copied path', '', 1200); } }] : []),
       { icon: 'info', label: 'Properties…', run: () => showDetailsModal(m) },
@@ -1369,8 +1523,13 @@ export function initHome(actions) {
   }
 
   function showRailFolderMenu(x, y, f) {
+    const index = folders.indexOf(f);
     showMenu(x, y, [
       { icon: 'folder', label: 'Open folder', run: () => void selectFolder(f) },
+      ...(folders.length > 1 ? [
+        { icon: 'up', label: 'Move up', kbd: 'Alt+↑', disabled: index === 0, run: () => moveFolder(f.key, index - 1) },
+        { icon: 'down', label: 'Move down', kbd: 'Alt+↓', disabled: index === folders.length - 1, run: () => moveFolder(f.key, index + 1) },
+      ] : []),
       { icon: 'edit', label: f.rootUrl ? 'Edit folder path…' : 'Set folder path…', run: () => void promptFolderPath(f) },
       ...(activeView === 'folder' && selectedRootKey === f.key
         ? [{ icon: 'refresh', label: 'Refresh', run: () => void loadCurrentFolder() }]
@@ -1404,6 +1563,9 @@ export function initHome(actions) {
     const copyPath = fullFileUrl ? (formatSourcePath(fullFileUrl) || fullFileUrl) : relPath;
     showMenu(x, y, [
       { icon: 'book', label: 'Open', run: () => void openFolderFileEntry(entry) },
+      ...(entry.format === 'pdf' ? [{
+        icon: 'edit', label: 'Edit PDF metadata…', run: () => openFolderFileEntry(entry, 'metadata'),
+      }] : []),
       { icon: 'copy', label: 'Copy file name', run: () => { navigator.clipboard?.writeText(entry.name).catch(() => {}); toast('Copied name', '', 1200); } },
       { icon: 'copy', label: fullFileUrl ? 'Copy file path' : 'Copy folder path', run: () => { navigator.clipboard?.writeText(copyPath).catch(() => {}); toast('Copied path', '', 1200); } },
       { icon: 'info', label: 'Properties…', run: () => showFolderFileProperties(entry, fullFileUrl, relPath) },
@@ -1416,19 +1578,21 @@ export function initHome(actions) {
       { icon: 'globe', label: 'Open from URL…', run: () => openDropdown('url') },
       { icon: 'edit', label: 'New Markdown', run: () => actions.newMarkdown() },
       { icon: 'folder-plus', label: 'Add folder…', run: () => void addFolderInteractive() },
-      '-',
-      { icon: 'grid', label: 'Grid view', on: viewMode === 'grid', run: () => setViewMode('grid') },
-      { icon: 'list', label: 'List view', on: viewMode === 'list', run: () => setViewMode('list') },
-      {
-        icon: 'sort',
-        label: 'Sort by',
-        items: [
-          { label: (sortBy === 'recent' ? '✓ ' : '') + 'Recent', run: () => setSortBy('recent') },
-          { label: (sortBy === 'name' ? '✓ ' : '') + 'Name', run: () => setSortBy('name') },
-          { label: (sortBy === 'format' ? '✓ ' : '') + 'Type', run: () => setSortBy('format') },
-          { label: (sortBy === 'size' ? '✓ ' : '') + 'Size', run: () => setSortBy('size') },
-        ],
-      },
+      ...(!foldersOnly() && activeView !== 'history' ? [
+        '-',
+        { icon: 'grid', label: 'Grid view', on: viewMode === 'grid', run: () => setViewMode('grid') },
+        { icon: 'details', label: 'Details view', on: viewMode === 'list', run: () => setViewMode('list') },
+        {
+          icon: 'sort',
+          label: 'Sort by',
+          items: [
+            { label: (sortBy === 'recent' ? '✓ ' : '') + 'Recent', run: () => setSortBy('recent') },
+            { label: (sortBy === 'name' ? '✓ ' : '') + 'Name', run: () => setSortBy('name') },
+            { label: (sortBy === 'format' ? '✓ ' : '') + 'Type', run: () => setSortBy('format') },
+            { label: (sortBy === 'size' ? '✓ ' : '') + 'Size', run: () => setSortBy('size') },
+          ],
+        },
+      ] : []),
       '-',
       ...(activeView === 'folder' ? [{ icon: 'refresh', label: 'Refresh folder', run: () => void loadCurrentFolder() }, '-'] : []),
       ...(activeView === 'library' && libraryItems.length ? [{ icon: 'trash', label: 'Clear library', danger: true, run: () => clearLibraryWithConfirm() }, '-'] : []),
@@ -1478,10 +1642,25 @@ export function initHome(actions) {
       if (entry) return showFileEntryMenu(e.clientX, e.clientY, entry);
     }
 
+    if (e.target.closest('.home-rail')) return hideMenu();
     showBackgroundMenu(e.clientX, e.clientY);
   }, true);
 
   /* ---------------- Rail & Control Listeners ---------------- */
+  addEventListener('keydown', event => {
+    if (!document.body.classList.contains('at-home')) return;
+    if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'a') return;
+    if (event.target.closest?.('input,textarea,[contenteditable=true],dialog,.modal-bg,#reader-settings')) return;
+    event.preventDefault();
+  }, true);
+
+  $('#rail-merge-pdf').onclick = () => showPdfAction(null, 'merge');
+  $('#rail-split-pdf').onclick = () => showPdfAction(null, 'split');
+  $('#home-brand').onclick = () => {
+    closeDropdown();
+    clearSearch();
+    railLib.click();
+  };
   if (railLib) {
     railLib.onclick = () => {
       ++renderSeq;

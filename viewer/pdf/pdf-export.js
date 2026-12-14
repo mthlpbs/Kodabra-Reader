@@ -350,12 +350,13 @@ async function drawAnnots(doc, page, entry, annots, { font, LineCapStyle, PDFHex
             page.drawSvgPath(pathFromPoints(rectPts(a.x - bw / 2, a.y - bw / 2, a.w + bw, a.h + bw), toPdf, true), { x: 0, y: 0, borderColor: hexToRgb(a.borderColor), borderWidth: bw, borderOpacity: opacity });
           }
           if (!String(a.text || '').trim()) break;
-          if (a.paragraph) {
+          if (a.paragraph || a.runs) {
             const unit = Math.hypot(entry.vt[0], entry.vt[1]);
             for (const run of paragraphFragments(a)) {
               const bx = a.x + run.x, by = a.y + run.y;
               const [px, py] = toPdf(bx, by);
               const size = run.font.fontSize;
+              const color = hexToRgb(run.font.color);
               let f, naturalWidth;
               if (STD_FONTS.has(run.font.font)) {
                 try {
@@ -368,8 +369,8 @@ async function drawAnnots(doc, page, entry, annots, { font, LineCapStyle, PDFHex
                 drawTextRun(page, run.text, options, run.width / naturalWidth);
                 const t = Math.max(0.5, size * 0.065);
                 const decorations = [];
-                if (a.underline) decorations.push(...lineShapes(bx, bx + run.width, by + size * 0.13, a.ulStyle || 'solid', t));
-                if (a.strike) decorations.push(...lineShapes(bx, bx + run.width, by - size * 0.28, 'solid', t));
+                if (run.font.underline) decorations.push(...lineShapes(bx, bx + run.width, by + size * 0.13, run.font.ulStyle || 'solid', t));
+                if (run.font.strike) decorations.push(...lineShapes(bx, bx + run.width, by - size * 0.28, 'solid', t));
                 for (const sh of decorations) page.drawSvgPath(pathFromPoints(sh.pts, toPdf), {
                   x: 0, y: 0, borderColor: color, borderWidth: sh.width, borderOpacity: opacity,
                   borderDashArray: sh.dash || undefined, borderLineCap: sh.round ? LineCapStyle.Round : LineCapStyle.Butt,

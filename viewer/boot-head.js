@@ -1,4 +1,9 @@
 (() => {
+  // A redirect substitution cannot URL-encode a capture. Normalize it before
+  // reading any viewer options, including id, src, theme, and open.
+  if (/^\?online=https?:\/\//i.test(location.search)) {
+    history.replaceState(null, '', location.pathname + '?file=' + encodeURIComponent(location.search.slice(8)) + location.hash);
+  }
   const THEMES = new Set(['light', 'sepia', 'parchment', 'dark', 'black']);
   const PAGE_THEMES = new Set(['adaptive', 'light', 'sepia', 'parchment', 'dark', 'black']);
   const EXT_MAP = {
@@ -53,14 +58,17 @@
 
   // Embedded readers can have partitioned localStorage. The host passes the current theme.
   const launchTheme = new URLSearchParams(location.search).get('theme');
-  if (THEMES.has(launchTheme) && typeof window !== 'undefined' && window.top !== window) theme = launchTheme;
+  if (typeof window !== 'undefined' && window.top !== window) {
+    if (THEMES.has(launchTheme)) theme = launchTheme;
+    const launchPage = new URLSearchParams(location.search).get('pageTheme');
+    if (PAGE_THEMES.has(launchPage)) pageChoice = launchPage;
+  }
 
   const root = document.documentElement;
-  root.dataset.theme = theme;
-  root.dataset.pageChoice = pageChoice;
   const prefersDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches;
-  const adaptive = theme === 'black' ? 'black' : (prefersDark || theme === 'dark' ? 'dark' : 'light');
-  root.dataset.page = pageChoice === 'adaptive' ? adaptive : pageChoice;
+  root.dataset.theme = pageChoice === 'adaptive' ? (prefersDark ? 'dark' : 'light') : theme;
+  root.dataset.pageChoice = pageChoice;
+  root.dataset.page = pageChoice === 'adaptive' ? 'light' : pageChoice;
 
   let fmt = '';
   let docTitle = '';
@@ -86,7 +94,7 @@
     }
   } catch {}
 
-  if (root.dataset.openingDocument && fmt !== 'pdf' && document.querySelector) {
+  if (root.dataset.openingDocument && (fmt !== 'pdf' || pageChoice === 'adaptive') && document.querySelector) {
     document.querySelector('meta[name="theme-color"]').content = prefersDark ? '#1a1a1e' : '#fbfbfd';
     document.querySelector('meta[name="color-scheme"]').content = prefersDark ? 'only dark' : 'only light';
   }

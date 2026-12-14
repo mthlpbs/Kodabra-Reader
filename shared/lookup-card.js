@@ -56,6 +56,12 @@
   .out.si{line-height:1.65}
   .tr{color:var(--mut);font-style:italic;font-size:12.5px;margin-top:2px}
   .sec{margin-top:12px}
+  .translation-details{margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
+  .translation-details summary{cursor:pointer;color:var(--mut);font-weight:550;font-size:12px}
+  .translation-details summary:hover{color:var(--fg)}
+  .row .tl{min-width:0;cursor:pointer}
+  .row .lbl{max-width:33%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .out{background:var(--soft);padding:10px 12px;border-radius:10px}
   .pos{display:inline-block;font:600 11px system-ui;color:var(--acc);background:color-mix(in srgb,var(--acc) 12%,transparent);padding:1px 8px;border-radius:99px;margin:4px 0}
   ol{margin:4px 0 0;padding-left:20px} li{margin:3px 0}
   .ex{color:var(--mut);font-style:italic}
@@ -70,10 +76,15 @@
   .err{color:#d93025}
   .sk{height:12px;border-radius:6px;background:linear-gradient(90deg,var(--soft),var(--line),var(--soft));background-size:200% 100%;animation:sh 1.1s infinite;margin:8px 0}
   @keyframes sh{to{background-position:-200% 0}}
-  .bubble{position:fixed;z-index:2147483646;display:flex;gap:2px;padding:4px;background:rgba(30,30,32,.82);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);border-radius:11px;box-shadow:0 8px 24px rgba(0,0,0,.25),inset 0 0.5px 0 rgba(255,255,255,.15);animation:pop .12s ease-out}
+  .bubble{position:fixed;z-index:2147483646;display:flex;gap:2px;padding:4px;background:rgba(30,30,32,.82);-webkit-backdrop-filter:blur(30px) saturate(180%);backdrop-filter:blur(30px) saturate(180%);border-radius:11px;box-shadow:0 8px 24px rgba(0,0,0,.25),inset 0 0.5px 0 rgba(255,255,255,.15);animation:pop .12s ease-out}
   .bubble button{border:0;background:transparent;color:#fff;height:30px;padding:0 9px;border-radius:7px;cursor:pointer;display:flex;align-items:center;gap:5px;font:600 12px system-ui}
   .bubble button:hover{background:rgba(255,255,255,.14)}
   .bubble svg{width:15px;height:15px}
+  @media (prefers-reduced-transparency:reduce),(forced-colors:active){
+    .card,.bubble{backdrop-filter:none}
+    .card{background:var(--pop-solid)}
+    .bubble{background:#1e1e20}
+  }
   `;
   const I = {
     speak: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a10 10 0 0 1 0 14"/></svg>',
@@ -227,16 +238,17 @@
     const isSi = state.tl === 'si' || hasSi(d.translation);
     res.innerHTML = `
       <div class="row"><span class="lbl">${esc(langName(d.detected))}</span><span>→</span>
-        <select class="tl">${LANGS.map(([c, n]) => `<option value="${c}" ${c === state.tl ? 'selected' : ''}>${n}</option>`).join('')}</select>
+        <select class="tl" aria-label="Translate to">${LANGS.map(([c, n]) => `<option value="${c}" ${c === state.tl ? 'selected' : ''}>${n}</option>`).join('')}</select>
         <span class="sp" style="flex:1"></span>
-        <button class="ib" data-a="speak-out" title="Listen">${I.speak}</button>
         <button class="ib" data-a="copy" title="Copy">${I.copy}</button>
       </div>
       <div class="out${isSi ? ' si' : ''}"${isSi ? ' lang="si"' : ''}>${esc(d.translation)}</div>
       ${d.targetTranslit ? `<div class="tr">${esc(d.targetTranslit)}</div>` : ''}
+      ${d.alternatives.length || d.definitions.length ? '<details class="translation-details"><summary>More meanings</summary>' : ''}
       ${d.alternatives.length ? `<div class="sec">${d.alternatives.map((a) => `<span class="pos">${esc(a.pos || 'other')}</span><div class="chips">${a.terms.map((t) => { const cSi = state.tl === 'si' || hasSi(t); return `<span class="chip${cSi ? ' si' : ''}"${cSi ? ' lang="si"' : ''}>${esc(t)}</span>`; }).join('')}</div>`).join('')}</div>` : ''}
-      ${d.definitions.length ? `<div class="sec"><div class="lbl">Definitions</div>${d.definitions.map((m) => `<span class="pos">${esc(m.pos)}</span><ol>${m.items.map((i) => `<li${hasSi(i.def) ? ' class="si" lang="si"' : ''}>${esc(i.def)}${i.example ? `<div class="ex${hasSi(i.example) ? ' si' : ''}">“${esc(i.example)}”</div>` : ''}</li>`).join('')}</ol>`).join('')}</div>` : ''}`;
-    card.querySelector('.srcname').textContent = 'Google Translate';
+      ${d.definitions.length ? `<div class="sec"><div class="lbl">Definitions</div>${d.definitions.map((m) => `<span class="pos">${esc(m.pos)}</span><ol>${m.items.map((i) => `<li${hasSi(i.def) ? ' class="si" lang="si"' : ''}>${esc(i.def)}${i.example ? `<div class="ex${hasSi(i.example) ? ' si' : ''}">“${esc(i.example)}”</div>` : ''}</li>`).join('')}</ol>`).join('')}</div>` : ''}
+      ${d.alternatives.length || d.definitions.length ? '</details>' : ''}`;
+    card.querySelector('.srcname').textContent = '';
     const more = card.querySelector('.more'); more.href = d.link; more.textContent = 'Open in Google Translate ↗';
     res.querySelector('.tl').onchange = async (e) => {
       state.tl = e.target.value;
@@ -250,7 +262,6 @@
       try { await chrome.storage.sync.set({ settings }); } catch { /* keep the local copy */ }
       render();
     };
-    res.querySelector('[data-a=speak-out]').onclick = () => send({ type: 'ink:speak', text: d.translation, lang: state.tl });
     res.querySelector('[data-a=copy]').onclick = () => navigator.clipboard.writeText(d.translation);
   }
 
@@ -303,7 +314,7 @@
     ensureHost(); hideBubble();
     bubble = document.createElement('div'); bubble.className = 'bubble';
     const btns = [
-      ['speak', 'Read', () => send({ type: 'ink:speak', text })],
+      ['speak', 'Read', () => window.InkLookup.read ? window.InkLookup.read(text) : send({ type: 'ink:speak', text })],
       ['book', 'Define', () => show({ mode: 'dictionary', text, rect })],
       ['globe', 'Translate', () => show({ mode: 'translate', text, rect })],
       ...extra,
@@ -324,7 +335,15 @@
   }
 
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hide(); }, true);
-  document.addEventListener('mousedown', (e) => { if (host && !e.composedPath().includes(host)) hide(); }, true);
+  // Reader gestures may cancel pointerdown, suppressing the compatibility mousedown.
+  window.addEventListener('pointerdown', (e) => {
+    if (!host || e.composedPath().includes(host)) return;
+    if (bubble && e.button === 0 && !e.shiftKey && window.InkLookup.read) {
+      // Blank-area gestures can leave the previous selection intact on mouseup.
+      getSelection()?.removeAllRanges();
+    }
+    hide();
+  }, true);
 
   window.InkLookup = { show, hide, showBubble, hideBubble, LANGS, langName, send };
 })();

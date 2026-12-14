@@ -1,3 +1,4 @@
+import { filePreview } from './file-preview.js';
 import { openInkwellDb, readLocalFolderByUrl, THUMBS } from '../shared/folders.js';
 import { detectSupportedFormat, isSupportedDocumentName } from '../shared/folder-filter.js';
 import { thumbCacheKey, pickComicCoverName, pickEpubCoverHref, extractMobiCoverBytes, extractCbrStoredCoverBytes } from './thumb-helpers.js';
@@ -18,19 +19,15 @@ function runLimited(fn, signal) {
   if (signal?.aborted) return Promise.resolve(undefined);
   return new Promise((resolve, reject) => {
     const run = async () => {
-      if (signal?.aborted) {
-        resolve(undefined);
-        return;
-      }
       activeCount++;
       try {
-        resolve(await fn());
+        resolve(signal?.aborted ? undefined : await fn());
       } catch (e) {
         reject(e);
       } finally {
         activeCount--;
         const next = waitQueue.shift();
-        if (next) next();
+        if (next) queueMicrotask(next);
       }
     };
     if (activeCount < MAX_CONCURRENT) {
@@ -223,9 +220,9 @@ async function extractCbrCover(file) {
 async function extractPdfCover(file) {
   const pdfjs = await loadPdfJs();
   const bytes = new Uint8Array(await file.arrayBuffer());
-  let doc = null;
+  const task = pdfjs.getDocument({ data: bytes, verbosity: 0, isEvalSupported: false });
   try {
-    doc = await pdfjs.getDocument({ data: bytes, verbosity: 0 }).promise;
+    const doc = await task.promise;
     const page = await doc.getPage(1);
     const vp0 = page.getViewport({ scale: 1 });
     const scale = Math.min(1.5, MAX_WIDTH / Math.max(1, vp0.width));
@@ -238,13 +235,18 @@ async function extractPdfCover(file) {
     ctx.fillRect(0, 0, c.width, c.height);
     await page.render({ canvasContext: ctx, viewport: vp }).promise;
     return c.toDataURL('image/jpeg', 0.82);
+  } catch (error) {
+    if (error.name === 'PasswordException') return filePreview('pdf', true);
+    throw error;
   } finally {
-    if (doc) await doc.destroy().catch(() => {});
+    await task.destroy().catch(() => {});
   }
 }
 
 export function getSyncThumb(entry, libraryItems = []) {
-  const key = thumbCacheKey(entry);
+  const kind = entry.format || detectSupportedFormat(entry.name);
+  if (filePreview(kind)) return filePreview(kind);
+  const key = (kind === 'pdf' ? 'pdf2:' : kind === 'epub' ? 'epub2:' : '') + thumbCacheKey(entry);
   if (memCache.has(key)) return memCache.get(key);
   const match = (libraryItems || []).find((m) => m?.cover && m.name === entry?.name && (!entry?.size || m.size === entry.size));
   if (match?.cover) {
@@ -271,7 +273,9 @@ async function readEntryBlob(entry, signal) {
 
 export async function getOrExtractThumb(entry, { libraryItems = [], signal, readFile } = {}) {
   if (!entry) return '';
-  const key = thumbCacheKey(entry);
+  const kind = entry.format || detectSupportedFormat(entry.name);
+  if (filePreview(kind)) return filePreview(kind);
+  const key = (kind === 'pdf' ? 'pdf2:' : kind === 'epub' ? 'epub2:' : '') + thumbCacheKey(entry);
   if (memCache.has(key)) return memCache.get(key);
 
   const libMatch = (libraryItems || []).find((m) => m?.cover && m.name === entry.name && (!entry.size || m.size === entry.size));
@@ -293,7 +297,9 @@ export async function getOrExtractThumb(entry, { libraryItems = [], signal, read
     return '';
   }
 
-  if (inflight.has(key)) return inflight.get(key);
+  // A view or sort change aborts the old observer. Never reuse its cancelled job.
+  const pending = inflight.get(key);
+  if (pending && !pending.signal?.aborted) return pending.promise;
 
   const promise = runLimited(async () => {
     if (signal?.aborted) return undefined;
@@ -319,10 +325,10 @@ export async function getOrExtractThumb(entry, { libraryItems = [], signal, read
     await idbPutThumb(key, cover || '');
     return cover || '';
   }, signal).finally(() => {
-    inflight.delete(key);
+    if (inflight.get(key)?.promise === promise) inflight.delete(key);
   });
 
-  inflight.set(key, promise);
+  inflight.set(key, { promise, signal });
   return (await promise) ?? '';
 }
 

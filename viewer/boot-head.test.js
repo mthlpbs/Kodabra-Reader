@@ -7,6 +7,17 @@ import { fileURLToPath } from 'node:url';
 
 const BOOT_HEAD_SRC = fs.readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'boot-head.js'), 'utf8');
 
+test('Adaptive follows the system for controls and keeps paper white despite a cached Black theme', () => {
+  const storage = { 'kodabra:theme': 'black', 'kodabra:pageTheme': 'adaptive' };
+  assert.equal(runBootHead({ storage, dark: true }).dataset.theme, 'dark');
+  assert.equal(runBootHead({ storage, dark: true }).dataset.page, 'light');
+  assert.equal(runBootHead({ storage, dark: false }).dataset.theme, 'light');
+  assert.equal(runBootHead({ storage, dark: false }).dataset.page, 'light');
+  storage['kodabra:pageTheme'] = 'black';
+  assert.equal(runBootHead({ storage }).dataset.page, 'black');
+  assert.equal(runBootHead({ storage, embedded: true, search: '?theme=black&pageTheme=sepia' }).dataset.page, 'sepia');
+});
+
 function runBootHead({ search = '', storage = {}, embedded = false, dark = false } = {}) {
   const store = new Map(Object.entries(storage));
   const appended = [];
@@ -36,12 +47,14 @@ function runBootHead({ search = '', storage = {}, embedded = false, dark = false
   const sandbox = {
     window,
     document,
-    location: { search },
+    location: { search, pathname: '/viewer/viewer.html', hash: '' },
+    history: { replaceState(_state, _title, path) { sandbox.location.search = new URL(path, 'https://example.org').search; } },
     localStorage,
     URLSearchParams,
   };
   vm.runInNewContext(BOOT_HEAD_SRC, sandbox);
   return {
+    search: sandbox.location.search,
     dataset: document.documentElement.dataset,
     title: document.title,
     favicon: appended.find((el) => el.id === 'favicon') || null,
@@ -59,10 +72,12 @@ test('boot-head restores saved theme and pageTheme and defaults invalid values',
   const adaptiveParchment = runBootHead({
     storage: { 'kodabra:theme': 'parchment', 'kodabra:pageTheme': 'adaptive' },
   });
-  assert.equal(adaptiveParchment.dataset.theme, 'parchment');
+  assert.equal(adaptiveParchment.dataset.theme, 'light');
   assert.equal(adaptiveParchment.dataset.pageChoice, 'adaptive');
   assert.equal(adaptiveParchment.dataset.page, 'light');
-  assert.equal(runBootHead({ dark: true }).dataset.page, 'dark');
+  const firstRun = runBootHead({ dark: true });
+  assert.equal(firstRun.dataset.theme, 'dark');
+  assert.equal(firstRun.dataset.page, 'light');
 
   const invalid = runBootHead({
     storage: { 'kodabra:theme': 'neon', 'kodabra:pageTheme': 'bogus' },
@@ -73,7 +88,7 @@ test('boot-head restores saved theme and pageTheme and defaults invalid values',
 });
 
 test('embedded files use the host theme before partitioned storage is available', () => {
-  const options = { search: '?file=https%3A%2F%2Fexample.com%2Fdoc.pdf&theme=parchment' };
+  const options = { search: '?file=https%3A%2F%2Fexample.com%2Fdoc.pdf&theme=parchment&pageTheme=light' };
   const embedded = runBootHead({ ...options, embedded: true });
   assert.equal(embedded.dataset.theme, 'parchment');
   assert.equal(embedded.dataset.page, 'light');
@@ -132,4 +147,11 @@ test('boot-head sets early document.title from cached title, decoded src/file fi
 
   const home = runBootHead({ search: '' });
   assert.equal(home.title, 'Kodabra Reader');
+});
+
+test('web redirects treat nested query fields as part of the source URL', () => {
+  const source = 'https://example.org/A%20book.EPUB?x=a+b&src=test&id=5&theme=dark';
+  const result = runBootHead({ search: '?online=' + source });
+  assert.deepEqual([...new URLSearchParams(result.search)], [['file', source]]);
+  assert.equal(result.dataset.openingDocument, 'true');
 });

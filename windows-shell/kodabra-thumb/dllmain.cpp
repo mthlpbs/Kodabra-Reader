@@ -156,8 +156,10 @@ class KodabraThumbProvider final : public IInitializeWithStream,
     *phbmp = nullptr;
     *pdwAlpha = WTSAT_UNKNOWN;
 
-    std::lock_guard<std::mutex> lock(mu_);
-    if (!stream_ || stream_size_ == 0) return E_FAIL;
+    // A PDF stream may dispatch calls back to this apartment while rendering.
+    // Reject reentrancy instead of waiting on our own stream lock.
+    std::unique_lock<std::mutex> lock(mu_, std::try_to_lock);
+    if (!lock || !stream_ || stream_size_ == 0) return E_FAIL;
 
     if (!kodabra_thumb::RenderThumbnailFromStream(stream_, stream_size_, ext_hint_, cx, phbmp)) {
       return E_FAIL;

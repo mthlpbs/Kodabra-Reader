@@ -388,7 +388,11 @@ function node(tag, attrs) {
 const pathData = commands => commands.map(([op, ...args]) => `${op}${args.map(n => +n.toFixed(4)).join(' ')}`).join(' ');
 
 /** Produce real SVG paths and text, with embedded bitmap data for raster content. */
-export function graphicsSvg(items, labels = [], rotation = 0, bounds) {
+export function graphicsSvg(...args) {
+  return new XMLSerializer().serializeToString(graphicsSvgElement(...args));
+}
+
+export function graphicsSvgElement(items, labels = [], rotation = 0, bounds) {
   const { x, y, w, h } = bounds || graphicBounds([...items, ...labels]);
   const swapped = rotation % 180 !== 0;
   const width = swapped ? h : w, height = swapped ? w : h;
@@ -430,11 +434,12 @@ export function graphicsSvg(items, labels = [], rotation = 0, bounds) {
       direction: label.direction === 'rtl' ? 'rtl' : null, 'text-anchor': label.direction === 'rtl' ? 'end' : null,
       transform: label.rotation ? `rotate(${label.rotation} ${label.anchorX} ${label.baseline})` : null,
       'xml:space': 'preserve', textLength: label.advance, lengthAdjust: 'spacingAndGlyphs' });
-    text.textContent = label.text;
+    // Some PDF fonts map invisible glyphs to control codes forbidden in SVG XML.
+    text.textContent = String(label.text ?? '').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g, '');
     layer.append(text);
   }
   if (!defs.childNodes.length) defs.remove();
-  return new XMLSerializer().serializeToString(svg);
+  return svg;
 }
 
 const pathPaintOps = OPS => new Set([OPS.stroke, OPS.closeStroke, OPS.fill, OPS.eoFill, OPS.fillStroke, OPS.eoFillStroke, OPS.closeFillStroke, OPS.closeEOFillStroke]);

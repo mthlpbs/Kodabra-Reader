@@ -108,6 +108,8 @@ export class ZoomController {
     });
     this._scheduleTimeout = options.scheduleTimeout || ((fn, ms) => setTimeout(fn, ms));
     this._cancelTimeout = options.cancelTimeout || ((id) => clearTimeout(id));
+    this.interpolate = options.interpolate ?? ((from, to, t) => from + (to - from) * t);
+    this.pinchDuration = options.pinchDuration ?? 0;
     this.onUpdate = options.onUpdate || null;
     this.onSettle = options.onSettle || null;
 
@@ -208,13 +210,17 @@ export class ZoomController {
 
   /**
    * Multiplicative pinch / Ctrl+wheel zoom pivoted on pointer coordinates.
-   * Stretches immediately and schedules sharp settle 180 ms after input stops.
+   * By default stretches immediately and schedules sharp settle 180 ms after input stops.
    */
   pinch(factor, pointerPivot = null) {
     if (typeof factor !== 'number' || !Number.isFinite(factor) || factor <= 0) return false;
     const next = sanitizeZoom(this.target * factor);
     this.fitMode = 'none';
     this.fitPage = null;
+    if (this.pinchDuration > 0) {
+      this._transitionTo(next, pointerPivot ?? this.pivot, { duration: this.pinchDuration });
+      return true;
+    }
     if (this._rafId) {
       this._cancelFrame(this._rafId);
       this._rafId = 0;
@@ -266,7 +272,7 @@ export class ZoomController {
     return true;
   }
 
-  _transitionTo(nextTarget, pivot, { immediate = false } = {}) {
+  _transitionTo(nextTarget, pivot, { immediate = false, duration = EASE_DURATION_MS } = {}) {
     const clampedTarget = sanitizeZoom(nextTarget);
     this.target = clampedTarget;
     this.pivot = pivot;
@@ -286,7 +292,7 @@ export class ZoomController {
       from: this.current,
       to: clampedTarget,
       start: now,
-      duration: EASE_DURATION_MS,
+      duration,
     };
     this.phase = 'easing';
     this._scheduleSettle(now);
@@ -320,8 +326,7 @@ export class ZoomController {
     if (this._ease) {
       const elapsed = Math.max(0, timestamp - this._ease.start);
       const progress = clamp(elapsed / this._ease.duration, 0, 1);
-      // Linear interpolation over 120 ms
-      this.current = this._ease.from + (this._ease.to - this._ease.from) * progress;
+      this.current = this.interpolate(this._ease.from, this._ease.to, progress);
       if (progress >= 1) {
         this.current = this._ease.to;
         this._ease = null;

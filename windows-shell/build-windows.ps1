@@ -15,7 +15,7 @@ New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
 New-Item -ItemType Directory -Force -Path $iconsOut | Out-Null
 New-Item -ItemType Directory -Force -Path $distDir  | Out-Null
 
-# 1. Generate badges_data.h from icons/formats/*.png (bottom-right thumbnail overlays)
+# 1. Generate badges_data.h from icons/formats/*.png (upper-left thumbnail overlays)
 Write-Host "Embedding format badge PNGs into badges_data.h..."
 $badgeSpecs = @(
   @{ file = "pdf.png";  sym = "kBadgePdf" },
@@ -24,7 +24,8 @@ $badgeSpecs = @(
   @{ file = "mobi.png"; sym = "kBadgeMobi" },
   @{ file = "fb2.png";  sym = "kBadgeFb2" },
   @{ file = "cbr.png";  sym = "kBadgeCbr" },
-  @{ file = "md.png";   sym = "kBadgeMd" }
+  @{ file = "md.png";   sym = "kBadgeMd" },
+  @{ file = "..\file-types\png\pdf-locked-preview.png"; sym = "kLockedPdf" }
 )
 
 $sb = New-Object System.Text.StringBuilder
@@ -358,7 +359,7 @@ END
 "@
 [System.IO.File]::WriteAllText($thumbRc, $thumbRcContent, [System.Text.Encoding]::ASCII)
 
-$thumbLibs   = "ole32.lib oleaut32.lib windowscodecs.lib gdi32.lib shlwapi.lib runtimeobject.lib"
+$thumbLibs   = "ole32.lib oleaut32.lib windowscodecs.lib gdi32.lib shlwapi.lib shcore.lib runtimeobject.lib"
 $thumbCflags = "/nologo /utf-8 /std:c++20 /O2 /MT /EHsc /W3 /DUNICODE /D_UNICODE /DNOMINMAX /Fobuild\obj\"
 $bat    = Join-Path $buildDir "run_msvc.cmd"
 $batContent = @"
@@ -480,6 +481,7 @@ try {
 }
 
 Sign-KodabraBinary (Join-Path $distDir "KodabraReader-Setup.exe")
+Compress-Archive -LiteralPath (Join-Path $distDir "KodabraReader-Setup.exe") -DestinationPath (Join-Path $distDir "KodabraReader-Setup.zip") -Force
 
 Write-Host ""
 Write-Host "Build succeeded:"

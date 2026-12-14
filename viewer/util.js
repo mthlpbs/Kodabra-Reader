@@ -1,6 +1,8 @@
+import { openInkwellDb as idb } from '../shared/folders.js';
+import { clearSpeech, speechRanges } from './speech-highlight.js';
 // Shared viewer utilities
 import { getSettings, setSettings, kvGet, kvSet } from '../shared/settings.js';
-import { getElevenKey, listVoices, synthesize, relatedVoices, voiceLabel, getSubscription, listSpeechModels, isFreePlan, voicesForPlan, creditsLabel, creditsLeft, limitReason, creditCost, resetDue } from '../shared/eleven.js';
+import { cachedEleven, getElevenKey, listVoices, synthesize, relatedVoices, voiceLabel, getSubscription, listSpeechModels, isFreePlan, voicesForPlan, creditsLabel, creditsLeft, limitReason, creditCost, resetDue } from '../shared/eleven.js';
 import { searchWeb, startLens } from './web-search.js';
 export { startLens };
 export { getSettings, setSettings, kvGet, kvSet };
@@ -335,14 +337,19 @@ export function modal({ title, body, actions = [], onClose, width }) {
   const bg = h('div', { class: 'modal-bg' });
   const m = h('div', { class: 'modal' });
   if (width) m.style.width = `min(${width}px, calc(100vw - 32px))`;
-  const close = () => { bg.remove(); onClose?.(); };
+  const close = () => {
+    if (m.inert) return;
+    removeEventListener('keydown', esck, true);
+    bg.remove();
+    onClose?.();
+  };
   m.append(h('h3', {}, title), h('div', { class: 'mb' }, body));
   const f = h('div', { class: 'mf' });
   for (const a of actions) f.append(h('button', { class: 'btn ' + (a.cls || ''), onclick: async () => { if ((await a.run?.()) !== false) close(); } }, a.label));
   if (actions.length) m.append(f);
   bg.append(m);
   bg.addEventListener('mousedown', (e) => { if (e.target === bg) close(); });
-  const esck = (e) => { if (e.key === 'Escape') { close(); removeEventListener('keydown', esck, true); } };
+  const esck = (e) => { if (e.key === 'Escape') close(); };
   addEventListener('keydown', esck, true);
   $('#modal-root').append(bg);
   return { close, el: m };
@@ -531,6 +538,17 @@ export function showMenu(x, y, items) {
   let left = x, top = y, ox = 'left', oy = 'top';
   if (left + w > innerWidth - M) { left = Math.max(M, x - w); ox = 'right'; }
   if (top + hh > innerHeight - M) { top = Math.max(M, y - hh); oy = 'bottom'; }
+  const bounds = m.querySelector('.pdf-text-menu')?.selectionBounds;
+  if (bounds) {
+    const gap = 10;
+    left = clamp(bounds.left, M, innerWidth - w - M);
+    if (bounds.bottom + gap + hh <= innerHeight - M) top = bounds.bottom + gap;
+    else if (bounds.top - gap - hh >= M) top = bounds.top - gap - hh;
+    else {
+      top = clamp(y - hh / 2, M, innerHeight - hh - M);
+      left = bounds.right + gap + w <= innerWidth - M ? bounds.right + gap : Math.max(M, bounds.left - gap - w);
+    }
+  }
   m.style.left = Math.round(left) + 'px'; m.style.top = Math.round(top) + 'px';
   m.style.transformOrigin = `${oy} ${ox}`;
   m.style.animation = 'none'; void m.offsetWidth; m.style.animation = '';
@@ -539,7 +557,7 @@ function forwardWheelToUnderneath(e) {
   if (e.ctrlKey || e.metaKey) return;
   const under = document.elementFromPoint(e.clientX, e.clientY);
   if (!under) return;
-  const scroller = under.closest?.('.pdf-scroll, .book-viewport.scroll, .book-viewport.paged.fixed-layout, .md-read-pane, .md-textarea');
+  const scroller = under.closest?.('.pdf-scroll, .book-viewport.scroll, .book-viewport.paged.fixed-layout, .md-read-pane, .md-edit-pane .cm-scroller');
   if (scroller) {
     const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? (scroller.clientHeight || 600) : 1;
     scroller.scrollBy({ left: e.deltaX * unit, top: e.deltaY * unit });
@@ -617,24 +635,20 @@ export function selectionMenu(text, rect, extra = []) {
 
 /* ---------- settings: see shared/settings.js (local, mirrored to sync) ---------- */
 
-/* ---------- IndexedDB library (stores recently opened files) ---------- */
-const DB = 'inkwell', STORE = 'files', META = 'meta', HANDLES = 'handles', HISTORY = 'history', THUMBS = 'thumbs';
-const MAX_STORED_FILE_BYTES = 1536 * 1024 * 1024;
-function idb() {
-  return new Promise((res, rej) => {
-    const r = indexedDB.open(DB, 4);
-    r.onupgradeneeded = () => {
-      const db = r.result;
-      if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE);
-      if (!db.objectStoreNames.contains(META)) db.createObjectStore(META, { keyPath: 'id' });
-      if (!db.objectStoreNames.contains(HANDLES)) db.createObjectStore(HANDLES);
-      if (!db.objectStoreNames.contains(HISTORY)) db.createObjectStore(HISTORY, { keyPath: 'id' });
-      if (!db.objectStoreNames.contains(THUMBS)) db.createObjectStore(THUMBS, { keyPath: 'k' });
+/* ---------- IndexedDB library links and reading metadata ---------- */
+const META = 'meta', HANDLES = 'handles', HISTORY = 'history';
+const tx = async (store, mode, fn) => { const db = await idb(); return new Promise((res, rej) => { const t = db.transaction(store, mode); const r = fn(t.objectStore(store)); t.oncomplete = () => res(r?.result); t.onerror = () => rej(t.error); }); };
+// Metadata, cover and progress writes can finish together. Merge inside
+// one transaction so each update sees the previous writer's changes.
+function patchRecord(store, id, patch) {
+  return tx(store, 'readwrite', records => {
+    const read = records.get(id);
+    read.onsuccess = () => {
+      if (read.result) records.put({ ...read.result, ...patch });
     };
-    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
   });
 }
-const tx = async (store, mode, fn) => { const db = await idb(); return new Promise((res, rej) => { const t = db.transaction(store, mode); const r = fn(t.objectStore(store)); t.oncomplete = () => res(r?.result); t.onerror = () => rej(t.error); }); };
+
 export const HistoryStore = {
   async list() {
     let all = await tx(HISTORY, 'readonly', (s) => s.getAll()).catch(() => []);
@@ -677,8 +691,8 @@ export const HistoryStore = {
       author: meta.author || old?.author || '',
       format: meta.format || old?.format || '',
       size: meta.size ?? old?.size ?? 0,
-      source: meta.source || old?.source || '',
-      displayPath: meta.displayPath || old?.displayPath || '',
+      source: meta.source ?? old?.source ?? '',
+      displayPath: meta.displayPath ?? old?.displayPath ?? '',
       lastModified: meta.lastModified || old?.lastModified || 0,
       cover: meta.cover || old?.cover || '',
       progress: meta.progress ?? old?.progress ?? 0,
@@ -691,8 +705,7 @@ export const HistoryStore = {
     for (const stale of all.slice(200)) await this.remove(stale.id);
   },
   async update(id, patch) {
-    const m = await tx(HISTORY, 'readonly', (s) => s.get(id)).catch(() => null);
-    if (m) await tx(HISTORY, 'readwrite', (s) => s.put({ ...m, ...patch }));
+    await patchRecord(HISTORY, id, patch);
   },
   async remove(id) {
     await tx(HISTORY, 'readwrite', (s) => s.delete(id)).catch(() => {});
@@ -704,7 +717,6 @@ export const HistoryStore = {
 };
 export const Library = {
   async list() { const all = await tx(META, 'readonly', (s) => s.getAll()); return (all || []).sort((a, b) => b.opened - a.opened); },
-  async get(id) { return tx(STORE, 'readonly', (s) => s.get(id)); },
   async meta(id) { return tx(META, 'readonly', (s) => s.get(id)); },
   async getHandle(id) { return tx(HANDLES, 'readonly', (s) => s.get(id)).catch(() => null); },
   async putHandle(id, handle) { if (handle) await tx(HANDLES, 'readwrite', (s) => s.put(handle, id)).catch(() => {}); },
@@ -735,34 +747,38 @@ export const Library = {
     }
     await tx(HANDLES, 'readwrite', (s) => s.put(handle, 'root:' + uid())).catch(() => {});
   },
-  async put(meta, blob, handle = null) {
+  async remember(meta, handle = null) {
     const old = await this.meta(meta.id);
-    const source = meta.source || old?.source || '';
-    meta = { ...(old || {}), ...meta, source, opened: Date.now() };
-    await tx(META, 'readwrite', (s) => s.put(meta));
-    if (blob && blob.size < MAX_STORED_FILE_BYTES) {
-      try { await tx(STORE, 'readwrite', (s) => s.put(blob, meta.id)); } catch { /* quota fallback relies on source/handle */ }
-    }
-    if (handle) await this.putHandle(meta.id, handle);
+    meta = { ...old, ...meta, opened: Date.now() };
+    if (!meta.source && !handle) return meta;
+    // Identical file contents can share an ID. Update the link and metadata
+    // together so a different source cannot reopen a previous local handle.
+    const db = await idb();
+    await new Promise((resolve, reject) => {
+      const transaction = db.transaction([META, HANDLES], 'readwrite');
+      transaction.oncomplete = resolve;
+      transaction.onabort = () => reject(transaction.error);
+      const handles = transaction.objectStore(HANDLES);
+      if (handle) handles.put(handle, meta.id);
+      else if (old?.source !== meta.source) handles.delete(meta.id);
+      transaction.objectStore(META).put(meta);
+    });
     await HistoryStore.record(meta).catch(() => {});
     const list = await this.list();
     for (const m of list.slice(30)) await this.remove(m.id);
     return meta;
   },
   async update(id, patch) {
-    const m = await this.meta(id);
-    if (m) await tx(META, 'readwrite', (s) => s.put({ ...m, ...patch }));
+    await patchRecord(META, id, patch);
     await HistoryStore.update(id, patch).catch(() => {});
   },
   async remove(id) {
     await tx(META, 'readwrite', (s) => s.delete(id));
-    await tx(STORE, 'readwrite', (s) => s.delete(id));
     await tx(HANDLES, 'readwrite', (s) => s.delete(id)).catch(() => {});
     await tx(HANDLES, 'readwrite', (s) => s.delete('dir:' + id)).catch(() => {});
   },
   async clear() {
     await tx(META, 'readwrite', (s) => s.clear());
-    await tx(STORE, 'readwrite', (s) => s.clear());
     try {
       const db = await idb();
       await new Promise((res, rej) => {
@@ -929,7 +945,7 @@ async function dropNaturalVoices() {
 
 export const TTS = {
   queue: [], idx: 0, turn: 0, playing: false, onItem: null, onEnd: null, bar: null, rate: 1, pitch: 1,
-  stability: 0.5, similarity: 0.75, voice: '', model: '', label: '', gap: 0, elevenVoices: null, speechModels: null, account: null, accountAt: 0, pending: 0, unclaimed: 0, inflight: 0,
+  accountGeneration: 0, stability: 0.5, similarity: 0.75, voice: '', model: '', label: '', gap: 0, elevenVoices: null, speechModels: null, account: null, accountAt: 0, pending: 0, unclaimed: 0, inflight: 0,
   eleven() { return (this.voice || '').startsWith('eleven:'); },
   async init() {
     await dropNaturalVoices();
@@ -944,12 +960,20 @@ export const TTS = {
       this.watch = true;
       chrome.storage.onChanged.addListener((ch, area) => {
         if (area !== 'local') return;
-        if (ch.elevenLabsKey) { this.elevenVoices = null; this.speechModels = null; this.account = null; this.accountAt = 0; this.pending = 0; this.unclaimed = 0; this.refreshPanel?.(); }
+        if (ch.elevenLabsKey) {
+          this.accountGeneration++;
+          this.ahead?.clear();
+          this.cachedBalance = this.elevenVoices = this.speechModels = this.account = null;
+          this.accountAt = this.pending = this.unclaimed = 0;
+          this.creditNote = this.modelNote = this.elevenNote = '';
+          this.refreshPanel?.();
+        }
         const next = ch.settings?.newValue;
         if (!next) return;
         const prevVoice = this.voice;
         const prevModel = this.model;
         if (next.ttsRate) this.rate = next.ttsRate;
+        if (this.player) this.player.speed.textContent = this.rate + '\u00d7';
         if (next.ttsPitch) this.pitch = next.ttsPitch;
         if (next.ttsVoice != null) this.voice = (next.ttsVoice || '').startsWith('kokoro:') ? '' : (next.ttsVoice || '');
         if (next.elevenModel != null) this.model = next.elevenModel;
@@ -964,8 +988,13 @@ export const TTS = {
     }
   },
   voices() { return speechSynthesis.getVoices(); },
-  speakText(text) { this.play([{ text }]); },
-  play(items, { onItem, onEnd, label, startPaused = false } = {}) {
+  speakText(text) {
+    const sel = getSelection();
+    const selection = sel.rangeCount && !sel.isCollapsed ? sel.getRangeAt(0).cloneRange() : null;
+    if (selection) sel.removeAllRanges();
+    this.play([{ text, el: selection?.commonAncestorContainer }], { selection });
+  },
+  play(items, { onItem, onEnd, label, source, selection, onWord, startPaused = false } = {}) {
     this.stop();
     const list = [];
     for (const it of items) {
@@ -974,6 +1003,9 @@ export const TTS = {
       else list.push(...expandBeat(it));
     }
     if (!list.length) return;
+    this.source = source;
+    this.onWord = onWord;
+    this.selection = selection;
     this.queue = list;
     this.idx = 0; this.onItem = onItem; this.onEnd = onEnd; this.playing = true;
     this.label = label || 'Read aloud';
@@ -989,6 +1021,7 @@ export const TTS = {
     const turn = ++this.turn;
     this.updateBar();
     this.onItem?.(it, this.idx);
+    this.followSpeech(0);
     if (this.eleven()) { this.speakEleven(it, turn); return; }
     const u = new SpeechSynthesisUtterance(it.text.slice(0, 4000));
     u.rate = this.rate;
@@ -1075,35 +1108,44 @@ export const TTS = {
     this.paintCredits?.();
   },
   async ensureAccount(key, fresh = false) {
+    const generation = this.accountGeneration;
     const due = resetDue(this.creditView());
     const stale = !this.accountAt || Date.now() - this.accountAt > 20000;
     if (this.account && !fresh && !stale && !due) return;
     await this.enqueue(async () => {
       try {
         const more = (this.inflight || 0) > 0 || (this.creditWaiting || 0) > 0;
-        this.applyServer(await getSubscription(key), more);
+        const account = await getSubscription(key);
+        if (generation !== this.accountGeneration) return;
+        this.applyServer(account, more);
         this.creditNote = '';
       } catch (err) {
-        if (!this.account) this.creditNote = err?.code === 'permission' ? err.message : '';
+        if (generation !== this.accountGeneration) return;
+        this.creditNote = err?.code === 'permission' ? err.message : 'Could not refresh the balance.';
       }
       this.paintCredits?.();
     });
   },
-  async ensureModels(key) {
-    if (this.speechModels) return;
+  async ensureModels(key, fresh = false) {
+    const generation = this.accountGeneration;
+    if (this.speechModels?.length && !fresh) return;
     try {
-      this.speechModels = await listSpeechModels(key);
+      const models = await listSpeechModels(key);
+      if (generation !== this.accountGeneration) return;
+      this.speechModels = models;
       this.modelNote = '';
     } catch (err) {
-      this.speechModels = [];
+      if (generation !== this.accountGeneration) return;
+      this.speechModels ??= [];
       this.modelNote = err?.code === 'permission' ? err.message : '';
     }
   },
   async fetchEleven(text) {
+    const generation = this.accountGeneration;
     const key = await getElevenKey();
     if (!key) throw new Error('Add an ElevenLabs API key in the extension settings.');
-    await this.ensureAccount(key);
-    await this.ensureModels(key);
+    await Promise.all([this.ensureAccount(key), this.ensureModels(key)]);
+    if (generation !== this.accountGeneration) throw new Error('ElevenLabs account changed.');
     const model = this.modelPick();
     const reason = limitReason(this.creditView(), text, model.cost);
     if (reason) { const err = new Error(reason); err.code = 'quota'; throw err; }
@@ -1126,13 +1168,15 @@ export const TTS = {
       throw err;
     }
     this.inflight = Math.max(0, this.inflight - 1);
-    if (isFreePlan(this.account)) {
+    if (generation === this.accountGeneration && this.account) {
       const billed = spoken.cost == null ? creditCost(text, model.cost) : spoken.cost;
       await this.enqueue(async () => {
         this.noteSpend(billed);
         try {
           const more = (this.inflight || 0) > 0 || (this.creditWaiting || 0) > 0;
-          this.applyServer(await getSubscription(key), more);
+          const account = await getSubscription(key);
+          if (generation !== this.accountGeneration) return;
+          this.applyServer(account, more);
           this.creditNote = '';
         } catch { /* keep the charge from the response until the next refresh */ }
         this.paintCredits?.();
@@ -1213,6 +1257,7 @@ export const TTS = {
     try { this.src?.stop(); } catch { /* already ended */ }
     this.src = null;
     speechSynthesis.cancel();
+    clearSpeech(); this.ranges = null; this.offset = null;
     this.idx = clamp(this.idx + d, 0, this.queue.length - 1);
     if (this.player) this.player.item = null;
     this.updateBar();
@@ -1220,6 +1265,9 @@ export const TTS = {
     if (!this.paused) setTimeout(() => { if (this.turn === turn && !this.paused) this.next(); }, 40);
   },
   stop() {
+    clearSpeech();
+    this.onWord = this.source = this.selection = this.ranges = this.offset = null;
+    this.refreshPanel = this.syncPanel = this.paintCredits = this.paintModels = this.paintSimilar = null;
     this.inGap = false;
     this.voiceAnchorObserver?.disconnect();
     this.voiceAnchorObserver = null;
@@ -1228,6 +1276,7 @@ export const TTS = {
     this.voiceOptions?.remove();
     this.voiceOptions = null;
     this.playing = false; this.paused = false;
+    this.queue = []; this.onItem = null;
     this.turn++;
     clearTimeout(this.gap);
     this.ahead?.clear();
@@ -1251,22 +1300,32 @@ export const TTS = {
     seek.value = position;
     seek.style.setProperty('--progress', (100 * position / this.queue.length) + '%');
   },
-  followSpeech(offset) {
-    const player = this.player;
-    const node = player?.passage.firstChild;
-    if (!node?.length || player.scrubbing || !Number.isFinite(offset)) return;
-    const pos = clamp(offset, 0, node.length - 1);
-    this.setReadingProgress(this.idx + pos / node.length);
-    if (player.passage.scrollHeight <= player.passage.clientHeight) return;
-    const range = document.createRange();
-    range.setStart(node, pos);
-    range.setEnd(node, pos + 1);
-    const rect = range.getBoundingClientRect();
-    const bounds = player.passage.getBoundingClientRect();
-    if (rect.bottom > bounds.bottom || rect.top < bounds.top) {
-      player.passage.scrollTo({ top: player.passage.scrollTop + rect.top - bounds.top - 2,
-        behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+  refreshHighlight() {
+    const item = this.queue[this.idx];
+    if (!item || this.offset == null) return;
+    const root = this.source ? this.source(item) : item.el;
+    if (!root?.isConnected) { clearSpeech(); this.ranges = null; return; }
+    if (this.ranges?.root !== root) this.ranges = speechRanges(root, this.queue, this.idx, this.selection);
+    const word = this.ranges?.show(item, this.offset);
+    if (!word) return;
+    if (this.onWord) this.onWord(word);
+    else {
+      const pane = word.startContainer.parentElement?.closest('.pdf-scroll, .md-read-pane');
+      if (!pane || this.player?.scrubbing) return;
+      const rect = word.getBoundingClientRect(), bounds = pane.getBoundingClientRect();
+      const bottom = Math.min(bounds.bottom, this.bar.getBoundingClientRect().top) - 8;
+      if (rect.height && (rect.top < bounds.top || rect.bottom > bottom)) {
+        pane.scrollBy({ top: rect.top - (bounds.top + bottom) / 2,
+          behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+      }
     }
+  },
+  followSpeech(offset) {
+    const length = this.queue[this.idx]?.text.length;
+    if (!this.player || !length || !Number.isFinite(offset)) return;
+    this.offset = clamp(offset, 0, length - 1);
+    this.setReadingProgress(this.idx + this.offset / length);
+    this.refreshHighlight();
   },
   showBar() {
     this.bar?.remove();
@@ -1280,16 +1339,14 @@ export const TTS = {
     const next = button('right', 'Next passage', () => this.skip(1));
     const play = button('play', 'Play', () => this.paused ? this.resume() : this.pause());
     play.id = 'tts-pp';
-    const passage = h('div', { class: 'tts-passage', dir: 'auto' });
     const where = h('span', { class: 'tts-location' });
     const count = h('span', { class: 'tts-count' });
     const status = h('span', { class: 'tts-status', role: 'status' });
-    const line = h('div', { class: 'tts-line' }, passage);
     const wave = h('span', { class: 'tts-wave', 'aria-hidden': 'true' }, [6, 12, 17, 10, 6].map((height, i) =>
       h('i', { style: { height: height + 'px', animationDelay: -i * .17 + 's' } })));
     const seek = h('input', { type: 'range', class: 'tts-seek', min: 0, max: this.queue.length,
       step: 'any', value: 0, 'aria-label': 'Reading position', disabled: this.queue.length < 2 });
-    this.player = { previous, next, play, passage, where, count, status, seek };
+    this.player = { previous, next, play, where, count, status, seek };
     const seekIndex = () => Math.min(this.queue.length - 1, Math.floor(seek.valueAsNumber));
     // Preview the destination while dragging without requesting speech for every
     // passage crossed (especially important for metered voices).
@@ -1316,9 +1373,10 @@ export const TTS = {
         this.skip(keys[e.key]);
       }
     };
-    const header = h('div', { class: 'tts-header' }, wave, where, status, count, button('x', 'Stop reading', () => this.stop()));
+    const header = h('div', { class: 'tts-header' }, button('x', 'Stop reading', () => this.stop()));
+    const info = h('div', { class: 'tts-info' }, wave, h('div', { class: 'tts-meta' }, where, count, status));
     this.bar = h('section', { class: 'tts-bar', 'aria-label': 'Read aloud' },
-      header, line, h('div', { class: 'tts-transport' }, previous, play, next), seek);
+      info, h('div', { class: 'tts-transport' }, previous, play, next), header, seek);
     {
       this.voicePanelEvents = new AbortController();
       const options = h('div', { class: 'tts-options', popover: 'auto', id: 'tts-options', 'aria-label': 'Read aloud options' });
@@ -1353,7 +1411,14 @@ export const TTS = {
       // Only re-place while the menu is open; observing all the time re-measured the page on every bar update.
       this.voiceAnchorObserver = new ResizeObserver(() => { if (options.matches(':popover-open')) place(); });
       this.voiceAnchorObserver.observe(this.bar);
-      header.lastElementChild.before(trigger, options);
+      const speed = h('button', { type: 'button', class: 'tts-speed', title: 'Reading speed',
+        'aria-label': 'Reading speed', onclick: () => { trigger.click(); options.querySelector('input')?.focus(); } }, this.rate + '\u00d7');
+      this.player.speed = speed;
+      header.lastElementChild.before(speed, trigger, options);
+      if (this.eleven()) {
+        this.mountPanel(body);
+        void this.refreshPanel();
+      }
     }
     host.append(this.bar);
   },
@@ -1374,8 +1439,6 @@ export const TTS = {
     const p = this.player, item = this.queue[index];
     if (!item || p.item === item) return;
     p.item = item;
-    p.passage.textContent = item.text;
-    p.passage.scrollTop = 0;
     p.where.textContent = Number.isInteger(item.page) ? 'Page ' + (item.page + 1) : this.label;
     p.where.title = p.where.textContent;
     p.status.textContent = '';
@@ -1395,6 +1458,8 @@ export const TTS = {
     const credits = h('p', { class: 'speak-note speak-credits', role: 'status' });
     const note = h('p', { class: 'speak-note speak-status' });
     let loadingVoices = false;
+    let revision = 0;
+    let activeGeneration = -1;
     const applyVoice = (value) => {
       this.voice = value;
       this.ahead?.clear();
@@ -1418,18 +1483,19 @@ export const TTS = {
       }
       const known = [...voice.options].some((o) => o.value === cur);
       voice.value = known ? cur : '';
-      if (!known && isFreePlan(this.account) && String(cur).startsWith('eleven:')) {
-        const first = [...voice.options].find((o) => o.value.startsWith('eleven:'));
-        voice.value = first?.value || '';
-        if (this.voice !== voice.value) { this.voice = voice.value; setSettings({ ttsVoice: this.voice }); }
-      } else if (!known && !String(cur).startsWith('eleven:')) this.voice = '';
+      if (!known && cur) {
+        voice.append(h('option', { value: cur }, this.eleven() ? 'Saved ElevenLabs voice' : cur));
+        voice.value = cur;
+      }
       pitch.disabled = this.eleven();
       this.paintSimilar();
       this.paintModels();
       this.paintCredits();
     };
     this.paintCredits = () => {
-      credits.textContent = loadingVoices ? 'Loading ElevenLabs voices…' : creditsLabel(this.creditView()) || this.creditNote || '';
+      const label = creditsLabel(this.creditView() || this.cachedBalance);
+      credits.textContent = [label, this.creditNote].filter(Boolean).join(' ') || (loadingVoices ? 'Connecting to ElevenLabs...' : '');
+      credits.setAttribute('aria-busy', String(loadingVoices));
     };
     this.paintModels = () => {
       const models = this.eleven() ? (this.speechModels || []) : [];
@@ -1438,7 +1504,10 @@ export const TTS = {
       const pick = this.modelPick();
       model.replaceChildren(...models.map((m) => h('option', { value: m.id }, m.name)));
       model.value = pick.id;
-      if (this.model !== pick.id) { this.model = pick.id; setSettings({ elevenModel: pick.id }); }
+      if (this.model && this.model !== pick.id && loadingVoices) {
+        model.append(h('option', { value: this.model }, this.model));
+        model.value = this.model;
+      }
     };
     this.paintSimilar = () => {
       const id = this.eleven() ? this.voice.slice(7) : '';
@@ -1457,34 +1526,45 @@ export const TTS = {
       this.paintModels();
     };
     this.refreshPanel = async () => {
+      if (loadingVoices && activeGeneration === this.accountGeneration) return;
+      const request = ++revision;
+      activeGeneration = this.accountGeneration;
+      const current = () => request === revision && inner.isConnected;
       loadingVoices = true;
       this.paintCredits();
       try {
         const key = await getElevenKey();
+        if (!current()) return;
         if (!key) {
           this.elevenVoices = [];
-          this.account = null;
-          this.pending = 0;
-          this.unclaimed = 0;
-          this.creditNote = '';
-          this.modelNote = '';
           this.elevenNote = 'Add an ElevenLabs API key in the extension settings to use those voices.';
-        } else {
-          this.elevenVoices = await listVoices(key);
-          this.speechModels = null;
-          await this.ensureAccount(key, true);
-          await this.ensureModels(key);
-          if (isFreePlan(this.account)) {
-            this.elevenVoices = voicesForPlan(this.elevenVoices, this.account);
-          }
-          this.elevenNote = '';
+          return;
         }
+        const cached = await cachedEleven(key);
+        if (!current()) return;
+        // The cached balance is display-only. Playback checks a live subscription.
+        this.cachedBalance = cached.account;
+        this.elevenVoices ??= voicesForPlan(cached.voices, cached.account);
+        this.speechModels ??= cached.models;
+        this.elevenNote = '';
+        fill();
+        const [voices] = await Promise.allSettled([
+          listVoices(key), this.ensureAccount(key, true), this.ensureModels(key, true),
+        ]);
+        if (!current()) return;
+        this.elevenVoices = voicesForPlan(voices.value || this.elevenVoices, this.account || this.cachedBalance);
+        this.elevenNote = voices.reason?.message || '';
       } catch (err) {
-        this.elevenVoices = [];
-        this.elevenNote = err?.message || 'ElevenLabs voices could not be loaded.';
+        if (current()) this.elevenNote = err.message;
+      } finally {
+        if (current()) {
+          loadingVoices = false;
+          this.paintCredits();
+          const focused = inner.querySelector('select:focus');
+          if (focused) focused.addEventListener('blur', fill, { once: true });
+          else fill();
+        }
       }
-      loadingVoices = false;
-      fill();
     };
     const speed = h('input', { type: 'range', min: '0.7', max: '1.6', step: '0.1', value: this.rate, 'aria-label': 'Reading speed' });
     const speedOut = h('b', {}, Number(this.rate).toFixed(1) + '×');

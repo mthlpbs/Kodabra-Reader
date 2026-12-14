@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { includesText, lineBoxes } from './area-geometry.js';
+import { includesText, lineBoxes, areaText } from './area-geometry.js';
 
 test('selection skips shallow slices along each edge', () => {
   const box = { left: 10, right: 110, top: 10, bottom: 30, width: 100, height: 20 };
@@ -17,4 +17,12 @@ test('inline styles share a line highlight while separate columns and rows stay 
     { left: 10, top: 9, width: 85, height: 19 },
     run(180, 10), run(10, 34),
   ]);
+});
+
+test('rectangular copy keeps Markdown source tokens together without doubling formatting', () => {
+  const run = (left, text, top=0) => ({ left, top, width:text.length*8, height:16, text, source:true, bold:true });
+  const source = [run(0,'**'),run(16,'bold'),run(48,'**'),run(72,'text'),run(0,'next',20)];
+  assert.deepEqual(areaText(source), {text:'**bold** text\nnext', markdown:'**bold** text\nnext'});
+  const rendered = [{...run(0,'bold'),source:false},{...run(40,'text'),source:false,bold:false}];
+  assert.deepEqual(areaText(rendered), {text:'bold text', markdown:'**bold** text'});
 });

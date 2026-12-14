@@ -20,6 +20,7 @@ export async function getElevenKey() {
 
 export async function setElevenKey(key) {
   const value = cleanKey(key);
+  if (value !== await getElevenKey()) await chrome.storage.local.remove(Object.values(cacheKeys));
   if (value) await chrome.storage.local.set({ [KEY]: value });
   else await chrome.storage.local.remove(KEY);
 }
@@ -102,14 +103,13 @@ function when(sub) {
   return date ? date.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : '';
 }
 
-/** Shown on a free plan. Empty for any other plan. */
 export function creditsLabel(sub) {
-  if (!isFreePlan(sub)) return '';
+  if (!sub) return '';
   const left = creditsLeft(sub);
   if (left == null) return '';
   const limit = Math.max(0, Number(sub.character_limit) || 0);
   const fmt = (n) => Math.round(n).toLocaleString();
-  if (left <= 0) {
+  if (left <= 0 && isFreePlan(sub)) {
     const day = when(sub);
     return day
       ? `Monthly limit reached. ElevenLabs resumes on ${day}.`
@@ -146,7 +146,47 @@ export function voicesForPlan(voices, sub) {
   return allowed.length ? allowed : list;
 }
 
-export async function getSubscription(key) {
+// Separate records let playback update the balance without rewriting the voice
+// catalog. A fingerprint prevents late responses being used by another account.
+const cacheKeys = { account: 'elevenBalance', voices: 'elevenVoices', models: 'elevenModels' };
+const requests = new Map();
+async function fingerprint(key) {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(cleanKey(key)));
+  return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export async function cachedEleven(key) {
+  if (!key) return {};
+  try {
+    const [id, saved] = await Promise.all([fingerprint(key), chrome.storage.local.get(Object.values(cacheKeys))]);
+    const result = {};
+    for (const [kind, name] of Object.entries(cacheKeys)) {
+      if (saved[name]?.id === id) result[kind] = saved[name].value;
+    }
+    return result;
+  } catch { return {}; }
+}
+
+function cachedRequest(kind, load) {
+  return async key => {
+    const token = kind + ':' + cleanKey(key);
+    if (!requests.has(token)) {
+      const request = load(key).then(async value => {
+        try {
+          const id = await fingerprint(key);
+          if (cleanKey(key) === await getElevenKey()) {
+            await chrome.storage.local.set({ [cacheKeys[kind]]: { id, value } });
+          }
+        } catch { /* A storage failure must not disable speech. */ }
+        return value;
+      }).finally(() => requests.delete(token));
+      requests.set(token, request);
+    }
+    return requests.get(token);
+  };
+}
+
+export const getSubscription = cachedRequest('account', async key => {
   const res = await fetch('https://api.elevenlabs.io/v1/user/subscription', { headers: headersFor(key) });
   if (!res.ok) {
     throw fail(res, await apiFailure(res), {
@@ -154,11 +194,12 @@ export async function getSubscription(key) {
       auth: 'ElevenLabs rejected that API key.',
     });
   }
-  return res.json();
-}
+  const { tier, status, character_count, character_limit, next_character_count_reset_unix } = await res.json();
+  return { tier, status, character_count, character_limit, next_character_count_reset_unix };
+});
 
 /** Speech models this key is allowed to use. */
-export async function listSpeechModels(key) {
+export const listSpeechModels = cachedRequest('models', async key => {
   const res = await fetch('https://api.elevenlabs.io/v1/models', { headers: headersFor(key) });
   if (!res.ok) {
     throw fail(res, await apiFailure(res), {
@@ -175,9 +216,9 @@ export async function listSpeechModels(key) {
       cost: (Number(m.model_rates?.character_cost_multiplier) || Number(m.token_cost_factor) || 1) * (Number(m.model_rates?.cost_discount_multiplier) || 1),
       max: Number(m.maximum_text_length_per_request) || 2500,
     }));
-}
+});
 
-export async function listVoices(key) {
+export const listVoices = cachedRequest('voices', async key => {
   const voices = [];
   let token = '';
   for (let page = 0; page < 4; page++) {
@@ -198,8 +239,11 @@ export async function listVoices(key) {
     if (!data.has_more || !data.next_page_token) break;
     token = data.next_page_token;
   }
-  return voices.filter((v) => v.voice_id && v.name);
-}
+  return voices.filter(v => v.voice_id && v.name).map(({ voice_id, name, labels, available_for_tiers }) => ({
+    voice_id, name, available_for_tiers,
+    labels: { accent: labels?.accent, gender: labels?.gender, use_case: labels?.use_case },
+  }));
+});
 
 export async function synthesize(key, voiceId, text, { speed = 1, stability = 0.5, similarity = 0.75, model = 'eleven_flash_v2_5', max = 2500 } = {}) {
   const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_44100_128`, {

@@ -1,6 +1,32 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { effectiveReaderTheme, linkedSettings } from './settings.js';
+import { effectiveReaderTheme, linkedSettings, initializeBrowserColors, getSettings, setSettings } from './settings.js';
+
+test('fresh browser ignores synced Black, restores other preferences and keeps local colors', async t => {
+  const previous = globalThis.chrome;
+  t.after(() => { globalThis.chrome = previous; });
+  const store = data => ({
+    get: async () => ({ ...data }),
+    set: async values => Object.assign(data, values),
+  });
+  const sync = { settings: { savedAt: 1, theme: 'black', pageTheme: 'black', syncThemeWithPage: true, targetLang: 'si' } };
+  globalThis.chrome = { storage: { local: store({}), sync: store(sync) } };
+  await getSettings(); // Service worker may reconcile before onInstalled.
+  await initializeBrowserColors();
+  const initial = await getSettings();
+  assert.equal(initial.pageTheme, 'adaptive');
+  assert.equal(effectiveReaderTheme(initial, true), 'dark');
+  assert.equal(effectiveReaderTheme(initial, false), 'light');
+  const manual = linkedSettings(initial, { theme: 'sepia' });
+  assert.equal(effectiveReaderTheme(manual, true), 'sepia');
+  assert.equal(manual.pageTheme, 'light');
+  assert.equal(initial.theme, 'light');
+  assert.equal(initial.targetLang, 'si');
+  await setSettings({ pageTheme: 'sepia', syncThemeWithPage: true });
+  sync.settings = { ...sync.settings, savedAt: Date.now() + 100, theme: 'black', pageTheme: 'black' };
+  assert.equal((await getSettings()).pageTheme, 'sepia');
+  assert.equal((await getSettings()).theme, 'sepia');
+});
 
 const linked = { theme: 'parchment', pageTheme: 'adaptive', syncThemeWithPage: true };
 

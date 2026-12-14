@@ -1,7 +1,8 @@
+import { mathLatex, vectorDiagram, pdfMathText, positionedLatex } from './area-source.js';
 import { includesText, lineBoxes } from './area-geometry.js';
 import { tableRows } from './pdf/pdf-table.js';
-import { graphicsSvg } from './pdf/pdf-graphics.js';
-import { serializeSvgElement } from './book/book-media.js';
+import { graphicsSvgElement } from './pdf/pdf-graphics.js';
+import { cloneSvgElement } from './book/book-media.js';
 
 const ns = 'http://www.w3.org/2000/svg';
 function element(tag, attrs) {
@@ -15,12 +16,17 @@ function overlaps(a, b) {
 }
 
 function parseSvg(xml) {
-  const root = new DOMParser().parseFromString(xml, 'image/svg+xml').documentElement;
-  if (root.localName !== 'svg') throw new Error('Could not read vector artwork.');
-  return root;
+  // Tolerate SVG images exported without a namespace or with duplicate declarations.
+  const clean = xml.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g, '')
+    .replace(/<svg\b([^>]*)>/i, (_, attrs) =>
+      '<svg xmlns="' + ns + '" xmlns:xlink="http://www.w3.org/1999/xlink"' +
+      attrs.replace(/\s+xmlns(?::xlink)?\s*=\s*(["']).*?\1/gi, '') + '>');
+  const doc = new DOMParser().parseFromString(clean, 'image/svg+xml');
+  return doc.documentElement.localName === 'svg' && !doc.querySelector('parsererror') ? doc.documentElement : null;
 }
 
-async function pdfPage(pdf, pv, area, mark, tables, words) {
+async function pdfPage(pdf, pv, area, mark, tables, words, latex) {
+  const firstWord = words.length;
   const page = pv.outer.getBoundingClientRect();
   const local = (clientX, clientY) => pdf.toLocal({ clientX, clientY }, pv);
   const [x1, y1] = local(area.left, area.top);
@@ -99,10 +105,20 @@ async function pdfPage(pdf, pv, area, mark, tables, words) {
         label.text = text;
       }
     }
+    const fontName = !label.annotation && label.run?.item.fontName;
+    if (fontName && pv.page.commonObjs.has(fontName)) {
+      const font = pv.page.commonObjs.get(fontName);
+      text = pdfMathText(text, font);
+      label.text = pdfMathText(label.text, font);
+    }
     if (text.trim()) words.push({ text, bold: label.bold, top: box.top,
       left: box.left, width: box.width, height: box.height });
   }
-  const root = parseSvg(graphicsSvg(objects, labels, rotation, { x: 0, y: 0, w: pv.bw, h: pv.bh }));
+  if (!rotation) {
+    const equation = positionedLatex(words.slice(firstWord));
+    if (equation) latex.push(equation);
+  }
+  const root = graphicsSvgElement(objects, labels, rotation, { x: 0, y: 0, w: pv.bw, h: pv.bh });
   const group = root.querySelector('g');
   for (const image of annotations.filter(a => a.type === 'image' && a.src)) {
     if (!selected(image)) continue;
@@ -120,15 +136,18 @@ async function pdfPage(pdf, pv, area, mark, tables, words) {
   return root;
 }
 
-async function bookContent(root, area, mark, place, words) {
+async function documentContent(root, area, mark, place, words) {
+  const source=root.matches('.cm-content');
+  const skip=root.matches('.bk-content')?'svg,script,style':'svg,script,style,button,.md-mermaid-head,.cm-placeholder,.cm-widgetBuffer,annotation';
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const range = document.createRange();
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const parent = node.parentElement;
-    if (!node.data.trim() || parent.closest('svg,script,style') || !overlaps(area, parent.getBoundingClientRect())) continue;
+    if (!node.data.trim() || parent.closest(skip) || !overlaps(area, parent.getBoundingClientRect())) continue;
     range.selectNodeContents(node);
     if (!overlaps(area, range.getBoundingClientRect())) continue;
     const style = getComputedStyle(parent);
+    if(style.visibility!=='visible')continue;
     const runs = [];
     for (const match of node.data.matchAll(/\S+/gu)) {
       range.setStart(node, match.index);
@@ -148,20 +167,25 @@ async function bookContent(root, area, mark, place, words) {
       const text = element('text', { x: box.left, y: box.bottom - box.height * .18,
         'font-size': style.fontSize, 'font-family': style.fontFamily, 'font-weight': style.fontWeight,
         'font-style': style.fontStyle, fill: style.color, textLength: box.width, lengthAdjust: 'spacingAndGlyphs' });
-      words.push({ text: value, width: box.width, top: box.top, left: box.left, height: box.height, bold: Number(style.fontWeight) >= 600 });
+      words.push({ text: value, source, width: box.width, top: box.top, left: box.left, height: box.height, bold: Number(style.fontWeight) >= 600 });
       text.textContent = value;
       place(text);
     }
   }
   for (const media of root.querySelectorAll('svg, img')) {
     const box = media.getBoundingClientRect();
-    if (media.parentElement.closest('svg') || !overlaps(area, box)) continue;
+    if (media.parentElement.closest(skip) || !overlaps(area, box)) continue;
+    if(media.localName==='img'&&(!media.complete||!media.naturalWidth))continue;
     mark(box);
     if (media.localName === 'svg') {
-      place(parseSvg(await serializeSvgElement(media)), box);
+      place(await cloneSvgElement(media), box);
     } else {
       const blob = await (await fetch(media.currentSrc || media.src)).blob();
-      if (blob.type === 'image/svg+xml') place(parseSvg(await blob.text()), box);
+      if (blob.type === 'image/svg+xml') {
+        const vector = parseSvg(await blob.text());
+        if (vector) place(vector, box);
+        else place(null);
+      }
       else {
         const reader = new FileReader();
         const href = await new Promise((resolve, reject) => {
@@ -178,7 +202,7 @@ async function bookContent(root, area, mark, place, words) {
 export async function collectArea(rect, pdf) {
   const area = new DOMRect(rect.x, rect.y, rect.w, rect.h);
   const root = element('svg', { width: rect.w, height: rect.h, viewBox: [rect.x, rect.y, rect.w, rect.h].join(' ') });
-  const tables = [], words = [];
+  const tables = [], words = [], latex = [], mermaid = [];
   const preview = document.createElement('div');
   preview.className = 'area-preview';
   Object.assign(preview.style, { left: rect.x+'px', top: rect.y+'px', width: rect.w+'px', height: rect.h+'px' });
@@ -198,7 +222,9 @@ export async function collectArea(rect, pdf) {
       width: Math.max(1, box.width)+'px', height: Math.max(1, box.height)+'px' });
     preview.append(outline);
   }
+  let complete = true;
   function place(node, box) {
+    if (!node) { complete = false; return; }
     if (box) {
       for (const key of ['x','y','width','height']) node.setAttribute(key, box[key]);
     }
@@ -207,12 +233,23 @@ export async function collectArea(rect, pdf) {
   if (pdf) {
     for (const pv of pdf.renderedViews) {
       const box = pv.outer.getBoundingClientRect();
-      if (overlaps(area, box)) place(await pdfPage(pdf, pv, area, mark, tables, words), box);
+      if (overlaps(area, box)) place(await pdfPage(pdf, pv, area, mark, tables, words, latex), box);
     }
   } else {
-    for (const content of document.querySelectorAll('.bk-content')) {
+    for (const content of document.querySelectorAll('.bk-content, .md-article, .md-edit-pane .cm-content')) {
       if (!content.checkVisibility({ checkVisibilityCSS: true })) continue;
-      await bookContent(content, area, mark, place, words);
+      if(!overlaps(area,content.getBoundingClientRect()))continue;
+      for (const block of content.querySelectorAll('[data-latex],[data-mermaid],math')) {
+        if (block.parentElement.closest('[data-latex],[data-mermaid],math')) continue;
+        const body = block.querySelector('math,svg') || block;
+        const box = body.getBoundingClientRect();
+        if (!overlaps(area,box) || !includesText(area,box)) continue;
+        const source = block.dataset.latex || block.querySelector('annotation[encoding*="tex" i]')?.textContent;
+        if (block.dataset.mermaid) mermaid.push(block.dataset.mermaid.trim());
+        else if (source) latex.push(source.trim());
+        else if (block.localName==='math') latex.push(mathLatex(block));
+      }
+      await documentContent(content, area, mark, place, words);
       for (const table of content.querySelectorAll('table')) {
         const rows = Array.from(table.rows, row => Array.from(row.cells)
           .filter(cell => includesText(area, cell.getBoundingClientRect())).map(cell => cell.innerText.trim()))
@@ -239,10 +276,16 @@ export async function collectArea(rect, pdf) {
       }
     }
   }
+  const drawing = !!root.querySelector('path,rect,circle,ellipse,line,polygon,polyline');
+  if (drawing && !mermaid.length && !tables.length) {
+    try {
+      const diagram=vectorDiagram(root);
+      if (diagram) mermaid.push(diagram);
+    } catch { /* Unsupported geometry can still be copied as SVG. */ }
+  }
   return {
-    tables, words, crop,
-    drawing: !!root.querySelector('path,rect,circle,ellipse,line,polygon,polyline'),
-    svg: preview.childElementCount ? new XMLSerializer().serializeToString(root) : null,
+    tables, words, crop, latex, mermaid, drawing,
+    svg: complete && preview.childElementCount ? new XMLSerializer().serializeToString(root) : null,
     show() { document.body.append(preview); },
     watchMenu() {
       const menu = document.getElementById('ctx-menu');

@@ -1,6 +1,9 @@
+import { areaSources } from '../area-source.js';
+import { areaText } from '../area-geometry.js';
 import { markdownRows } from './pdf-table.js';
-import { selectImageArea } from '../web-search.js';
+import { searchLensArea, selectImageArea } from '../web-search.js';
 import { downloadBlob, showMenu, toast } from '../util.js';
+import { recognizeArea } from '../area-ocr.js';
 
 const FORMATS = [['svg', 'SVG', 'image/svg+xml'], ['png', 'PNG', 'image/png'], ['jpeg', 'JPEG', 'image/jpeg'], ['avif', 'AVIF', 'image/avif'],
   ['jxl', 'JPEG XL', 'image/jxl'], ['webp', 'WebP', 'image/webp']];
@@ -14,15 +17,35 @@ export function imageCopyMenu(label, source) {
 export function copyReaderArea(pdf, start) {
   selectImageArea(async (rect, x, y, capture) => {
     const { collectArea } = await import('../reader-area.js');
-    const selection = await collectArea(rect, pdf);
-    const canvas = await capture(selection.crop).catch(() => null);
+    // A malformed asset must not block capture, text recognition or Lens.
+    const selection = await collectArea(rect, pdf).catch(error => {
+      console.warn('Could not collect editable area content', error);
+      return { crop: rect, words: [], tables: [], show() {}, watchMenu() {} };
+    });
+    // OCR needs the full rectangle, including image text beyond native text bounds.
+    // Crop the same snapshot for export so a second screen capture isn't needed.
+    const snapshot = await capture(rect).catch(() => null);
+    let canvas = snapshot;
+    const crop = selection.crop;
+    if (snapshot && (crop.y !== rect.y || crop.h !== rect.h)) {
+      const scale = snapshot.height / rect.h;
+      canvas = document.createElement('canvas');
+      canvas.width = snapshot.width;
+      canvas.height = Math.max(1, Math.round(crop.h * scale));
+      canvas.getContext('2d').drawImage(snapshot, 0, -Math.round((crop.y - rect.y) * scale));
+    }
     if (!selection.svg && !canvas) throw new Error('Could not read this area.');
     const source = () => ({ canvas, svg: selection.svg });
     const choices = areaChoices(selection, source);
     selection.show();
     showMenu(x, y, [
       { label: 'Copy area as', icon: 'copy', items: choices.map(({ label, copy }) => ({ label, run: copy })) },
-      { label: 'Save area as', icon: 'download', items: choices.map(({ label, save }) => ({ label, run: save })) },
+      { label: 'Save area as', icon: 'download', items: choices.filter(choice => choice.save).map(({ label, save }) => ({ label, run: save })) },
+      '-',
+      { label: 'Google Lens', icon: 'lens', title: 'Search this area with Google Lens',
+        disabled: !snapshot, run: () => searchLensArea(snapshot) },
+      { label: 'Recognize text (English)', icon: 'scan-text',
+        disabled: !snapshot, run: () => recognizeArea(snapshot, rect) },
     ]);
     selection.watchMenu();
   }, start);
@@ -124,10 +147,10 @@ function areaChoices(selection, source) {
   const { words, tables, drawing, svg } = selection;
   const options = [];
   function option(label, extension, encode, copy) {
-    const save = async () => {
+    const save = encode && (async () => {
       try { downloadBlob(await encode(), 'Selection.' + extension); }
       catch (error) { toast(error.message || 'Could not save selection', 'err'); }
-    };
+    });
     options.push({ label, save, copy: async () => {
       try {
         await copy();
@@ -135,19 +158,16 @@ function areaChoices(selection, source) {
     } });
   }
   function textOption(label, ext, text) {
-    option(label, ext, () => new Blob([text], { type: ext === 'md' ? 'text/markdown' : 'text/plain' }), async () => {
+    const encode = ext && (() => new Blob([text], { type: ext === 'md' ? 'text/markdown' : 'text/plain' }));
+    option(label, ext, encode, async () => {
       await navigator.clipboard.writeText(text);
       toast('Copied ' + label.toLowerCase());
     });
   }
-  const lines = [];
-  for (const word of words.sort((a,b) => a.top-b.top || a.left-b.left)) {
-    const line = lines.at(-1);
-    if (!line || Math.abs(line[0].top-word.top) > Math.min(line[0].height,word.height)*.5) lines.push([word]);
-    else line.push(word);
-  }
-  const text = lines.map(line => line.sort((a,b) => a.left-b.left).map(w => w.text).join(' ')).join('\n');
-  const markdown = lines.map(line => line.map(w => w.bold ? '**' + w.text + '**' : w.text).join(' ')).join('  \n');
+  const { text, markdown } = areaText(words);
+  const { latex, mermaid } = areaSources(text, selection.latex, selection.mermaid);
+  if (latex) textOption('LaTeX', null, latex);
+  if (mermaid) textOption('Mermaid.js', null, mermaid);
   if (tables.length) {
     const html = tables.map(rows => {
       const table = document.createElement('table');

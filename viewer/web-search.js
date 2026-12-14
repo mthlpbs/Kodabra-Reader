@@ -5,7 +5,7 @@ import { activeEngine, searchUrl } from '../shared/search.js';
 import { enablePageShield } from '../lib/shield/network.js';
 
 const icon = (n) => `<svg><use href="#i-${n}"/></svg>`;
-const box = { x: 0, y: 0, w: 0.3, h: 0.7 };
+let customBox = null;
 let frameRule = false;
 let pinned = false;
 let linksInSheet = false;
@@ -74,53 +74,157 @@ async function allowFrame() {
 
 // The size of the search sheet in the reader: wide enough for Google's bar, tall enough for the results.
 const PANEL_W = 486;
+const deviceWidths = { desktop: 1280, tablet: 768, phone: 390 };
 const PANEL_H = 818;
 let lensShot = null;
 
-function defaultBox() {
-  const vw = innerWidth;
-  const vh = innerHeight;
-  const w = Math.min(PANEL_W, vw - 24);
-  const h = Math.min(PANEL_H, vh - 24);
-  return { w: w / vw, h: h / vh, x: (vw - w - 12) / vw, y: Math.max(8, (vh - h) / 2) / vh };
+function headerBottom() {
+  const bar = document.getElementById('topbar');
+  // Reserve the header even while auto-hide slides it offscreen.
+  return bar ? bar.offsetTop + bar.offsetHeight : 0;
 }
 
 function place(root) {
   const vw = innerWidth;
   const vh = innerHeight;
-  const w = clamp(box.w * vw, 280, vw - 16);
-  const h = clamp(box.h * vh, 360, vh - 16);
-  root.style.width = Math.round(w) + 'px';
-  root.style.height = Math.round(h) + 'px';
-  root.style.left = Math.round(clamp(box.x * vw, 8, Math.max(8, vw - w - 8))) + 'px';
-  root.style.top = Math.round(clamp(box.y * vh, 8, Math.max(8, vh - h - 8))) + 'px';
+  const top = headerBottom() + 8;
+  const available = Math.max(1, vh - top - 8);
+  const lens = root.dataset.mode === 'lens';
+  const deviceWidth = deviceWidths[root.dataset.device];
+  const width = deviceWidth ? deviceWidth + 2 : customBox ? customBox.w * vw :
+    Math.min(lens ? Math.max(720, vw * 0.89) : PANEL_W, vw - 24);
+  const height = customBox ? customBox.h * vh :
+    (lens ? available - 26 : Math.min(PANEL_H, available - 8));
+  const w = Math.round(clamp(width, 280, vw - 16));
+  const h = Math.round(clamp(height, 320, available));
+  const x = customBox ? customBox.x * vw : vw - w - 12;
+  const y = customBox ? customBox.y * vh : lens ? top + 6 : (vh - h) / 2;
+  root.style.width = w + 'px';
+  root.style.height = h + 'px';
+  root.style.left = Math.round(clamp(x, 8, vw - w - 8)) + 'px';
+  root.style.top = Math.round(clamp(y, top, vh - h - 8)) + 'px';
 }
 
 function remember(root) {
   const r = root.getBoundingClientRect();
-  box.x = r.left / innerWidth;
-  box.y = r.top / innerHeight;
-  box.w = r.width / innerWidth;
-  box.h = r.height / innerHeight;
+  customBox = { x: r.left / innerWidth, y: r.top / innerHeight,
+    w: r.width / innerWidth, h: r.height / innerHeight };
 }
 
-function track(root, handle, move) {
-  handle.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0 || e.target.closest('button')) return;
+function setDevice(root, device) {
+  root.dataset.device = device;
+  const picker = root.querySelector('#ws-device');
+  picker.classList.toggle('on', device !== 'auto');
+  picker.innerHTML = icon('device-' + device);
+  for (const item of root.querySelectorAll('#ws-layouts button')) {
+    const selected = item.dataset.layout === device;
+    item.setAttribute('aria-checked', String(selected));
+    if (selected) {
+      picker.title = 'Device layout · ' + item.textContent.trim();
+      picker.setAttribute('aria-label', picker.title);
+    }
+  }
+}
+
+function bindLayouts(root) {
+  const picker = root.querySelector('#ws-device');
+  const menu = root.querySelector('#ws-layouts');
+  const items = [...menu.querySelectorAll('button')];
+  function close(focus = false) {
+    menu.hidden = true;
+    picker.setAttribute('aria-expanded', 'false');
+    if (focus) picker.focus({preventScroll:true});
+  }
+  function open() {
+    menu.hidden = false;
+    picker.setAttribute('aria-expanded', 'true');
+    menu.querySelector('[aria-checked=true]').focus({preventScroll:true});
+  }
+  picker.onclick = () => menu.hidden ? open() : close(true);
+  picker.onkeydown = e => {
+    if (!['ArrowDown','ArrowUp'].includes(e.key)) return;
     e.preventDefault();
     e.stopPropagation();
-    const rect = root.getBoundingClientRect();
-    const start = { left: rect.left, top: rect.top, width: rect.width, height: rect.height, x: e.clientX, y: e.clientY };
+    open();
+  };
+  menu.onkeydown = e => {
+    e.stopPropagation();
+    const index = items.indexOf(document.activeElement);
+    const next = {ArrowDown:index+1, ArrowUp:index-1, Home:0, End:items.length-1}[e.key];
+    if (e.key === 'Escape') close(true);
+    if (next != null) {
+      e.preventDefault();
+      items[(next + items.length) % items.length].focus();
+    }
+  };
+  for (const item of items) item.onclick = () => {
+    setDevice(root, item.dataset.layout);
+    customBox = null;
+    place(root);
+    fitDevice(root);
+    close(true);
+  };
+  const outside = e => {
+    if (!menu.hidden && !menu.contains(e.target) && !picker.contains(e.target)) close();
+  };
+  document.addEventListener('pointerdown', outside, true);
+  document.addEventListener('focusin', outside, true);
+  window.addEventListener('blur', () => close());
+  return close;
+}
+
+// Keep the actual layout viewport at the selected width on smaller screens.
+// Scaling the existing frame preserves page navigation and submitted Lens images.
+function fitDevice(root) {
+  const viewport = root.querySelector('.ws-viewport');
+  const width = deviceWidths[root.dataset.device];
+  const scale = width && viewport.clientWidth ? Math.min(1, viewport.clientWidth / width) : 1;
+  const frame = viewport.querySelector('iframe');
+  frame.style.width = width ? width + 'px' : '100%';
+  frame.style.height = 100 / scale + '%';
+  frame.style.transform = scale === 1 ? '' : 'scale(' + scale + ')';
+}
+
+function track(root, handle, direction) {
+  handle.addEventListener('pointerdown', e => {
+    if (!e.isPrimary || e.button !== 0 || e.target.closest('button,select,label')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const start = root.getBoundingClientRect();
+    const events = new AbortController();
+    const options = { signal: events.signal };
+    handle.setPointerCapture(e.pointerId);
     root.classList.add('ws-move');
-    const go = (ev) => move(ev, start);
     const stop = () => {
+      events.abort();
       root.classList.remove('ws-move');
-      removeEventListener('pointermove', go);
-      removeEventListener('pointerup', stop);
-      remember(root);
     };
-    addEventListener('pointermove', go);
-    addEventListener('pointerup', stop);
+    handle.addEventListener('lostpointercapture', stop, options);
+    handle.addEventListener('pointercancel', stop, options);
+    handle.addEventListener('pointerup', stop, options);
+    window.addEventListener('blur', stop, options);
+    handle.addEventListener('pointermove', ev => {
+      if (ev.pointerId !== e.pointerId) return;
+      const dx = ev.clientX - e.clientX, dy = ev.clientY - e.clientY;
+      const minTop = headerBottom() + 8;
+      let { left, right, top, bottom } = start;
+      if (!direction) {
+        left = clamp(left + dx, 8, innerWidth - start.width - 8);
+        top = clamp(top + dy, minTop, innerHeight - start.height - 8);
+        right = left + start.width;
+        bottom = top + start.height;
+      } else {
+        const minW = Math.min(280, start.width), minH = Math.min(320, start.height);
+        if (direction.includes('w')) left = clamp(left + dx, 8, right - minW);
+        if (direction.includes('e')) right = clamp(right + dx, left + minW, innerWidth - 8);
+        if (direction.includes('n')) top = clamp(top + dy, minTop, bottom - minH);
+        if (direction.includes('s')) bottom = clamp(bottom + dy, top + minH, innerHeight - 8);
+        if (right - left !== start.width && root.dataset.device !== 'auto') setDevice(root, 'auto');
+      }
+      Object.assign(root.style, { left: left + 'px', top: top + 'px',
+        width: right - left + 'px', height: bottom - top + 'px' });
+      remember(root);
+    }, options);
   });
 }
 
@@ -132,10 +236,6 @@ function setPin(root, on) {
   pin.title = on ? 'Unpin from this tab' : 'Pin to this tab';
   pin.setAttribute('aria-label', pin.title);
   pin.setAttribute('aria-pressed', on ? 'true' : 'false');
-}
-
-function limits() {
-  return { w: 280, h: 360 };
 }
 
 function frameFor(root) {
@@ -153,20 +253,30 @@ function panel() {
   root.id = 'websearch';
   root.hidden = true;
   root.innerHTML = `
-    <iframe class="ws-frame" title="Web search" referrerpolicy="strict-origin-when-cross-origin" sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-downloads"></iframe>
     <div class="ws-edge" hidden role="progressbar" aria-label="Loading page"></div>
-    <div class="ws-drag"></div>
+    <div class="ws-drag" role="group" aria-label="Browser controls">
     <div class="ws-capsule ws-nav">
       <button type="button" class="ib off" id="ws-back" title="Back" aria-label="Back">${icon('left')}</button>
       <button type="button" class="ib off" id="ws-fwd" title="Forward" aria-label="Forward">${icon('right')}</button>
       <button type="button" class="ib" id="ws-reload" title="Refresh" aria-label="Refresh">${icon('rotate')}</button>
     </div>
+    <span class="ws-grip" aria-hidden="true"></span>
     <div class="ws-capsule">
+      <button type="button" class="ib" id="ws-device" aria-haspopup="menu" aria-expanded="false" aria-controls="ws-layouts"></button>
       <button type="button" class="ib" id="ws-pin" title="Pin to this tab" aria-label="Pin to this tab" aria-pressed="false">${icon('pin')}</button>
-      <button type="button" class="ib" id="ws-max" title="Move to new tab" aria-label="Move to new tab">${icon('full')}</button>
+      <button type="button" class="ib" id="ws-max" title="Move to new tab" aria-label="Move to new tab">${icon('external')}</button>
       <button type="button" class="ib" id="ws-exit" title="Close" aria-label="Close">${icon('x')}</button>
     </div>
-    <div class="ws-e"></div><div class="ws-s"></div><div class="ws-se"></div>`;
+    </div>
+    <div id="ws-layouts" role="menu" aria-label="Device layout" hidden>
+      ${['auto', ...Object.keys(deviceWidths)].map(device => `
+        <button type="button" role="menuitemradio" tabindex="-1" data-layout="${device}">
+          ${icon('device-' + device)}${device[0].toUpperCase() + device.slice(1)}${icon('check')}
+        </button>`).join('')}
+    </div>
+    <div class="ws-viewport">
+      <iframe class="ws-frame" title="Web search" referrerpolicy="strict-origin-when-cross-origin" sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-downloads"></iframe>
+    </div>`;
   document.body.append(root);
   const frame = root.querySelector('iframe');
   root.querySelector('#ws-back').onclick = () => driveFrame('back');
@@ -184,35 +294,35 @@ function panel() {
     if (url && /^https?:\/\//i.test(url)) chrome.tabs.create({ url });
     else if (lensShot) openLensTab(lensShot);
   };
-  track(root, root.querySelector('.ws-drag'), (ev, start) => {
-    root.style.left = Math.round(clamp(start.left + ev.clientX - start.x, 8, innerWidth - start.width - 8)) + 'px';
-    root.style.top = Math.round(clamp(start.top + ev.clientY - start.y, 8, innerHeight - start.height - 8)) + 'px';
-  });
-  track(root, root.querySelector('.ws-e'), (ev, start) => {
-    const min = limits();
-    root.style.width = Math.round(clamp(start.width + ev.clientX - start.x, min.w, innerWidth - start.left - 8)) + 'px';
-  });
-  track(root, root.querySelector('.ws-s'), (ev, start) => {
-    const min = limits();
-    root.style.height = Math.round(clamp(start.height + ev.clientY - start.y, min.h, innerHeight - start.top - 8)) + 'px';
-  });
-  track(root, root.querySelector('.ws-se'), (ev, start) => {
-    const min = limits();
-    root.style.width = Math.round(clamp(start.width + ev.clientX - start.x, min.w, innerWidth - start.left - 8)) + 'px';
-    root.style.height = Math.round(clamp(start.height + ev.clientY - start.y, min.h, innerHeight - start.top - 8)) + 'px';
-  });
-  addEventListener('resize', () => { if (!root.hidden) place(root); });
+  track(root, root.querySelector('.ws-drag'));
+  for (const side of ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']) {
+    const handle = document.createElement('div');
+    handle.className = 'ws-resize ws-' + side;
+    root.append(handle);
+    track(root, handle, side);
+  }
+  root.closeLayouts = bindLayouts(root);
+  new ResizeObserver(() => fitDevice(root)).observe(root.querySelector('.ws-viewport'));
+  const reflow = () => { if (!root.hidden) place(root); };
+  addEventListener('resize', reflow);
+  document.addEventListener('fullscreenchange', reflow);
+  const header = document.getElementById('topbar');
+  if (header) new ResizeObserver(reflow).observe(header);
+  new MutationObserver(reflow).observe(document.body, { attributes: true, attributeFilter: ['class'] });
   return root;
 }
 
 function show(mode, pageUrl) {
   const root = panel();
+  root.closeLayouts();
+  setDevice(root, 'auto');
   root.dataset.mode = mode;
   root.dataset.tab = pageUrl;
-  Object.assign(box, defaultBox());
+  customBox = null;
   if (mode !== 'lens') lensStatus(root, false);
   root.hidden = false;
   place(root);
+  fitDevice(root);
   return root;
 }
 
@@ -288,6 +398,7 @@ async function driveFrame(command) {
 export function closeSearch() {
   const root = document.getElementById('websearch');
   if (!root) return;
+  root.closeLayouts();
   setPin(root, false);
   resetNav(root);
   setPageLoading(false);
@@ -453,13 +564,20 @@ function openLens(shot) {
   });
 }
 
-export function startLens() {
-  pickArea('Drag to select text', async rect => {
+export async function searchLensArea(canvas) {
+  try {
     await allowFrame();
-    const canvas = await captureCanvas(rect, true);
     const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.92));
     if (!blob) throw new Error('Google Lens could not open that selection.');
     await openLens({ blob, w: canvas.width, h: canvas.height });
+  } catch (err) {
+    note(err?.message || 'Could not open Google Lens.');
+  }
+}
+
+export function startLens() {
+  pickArea('Drag to search with Google Lens', async rect => {
+    await searchLensArea(await captureCanvas(rect, true));
   });
 }
 

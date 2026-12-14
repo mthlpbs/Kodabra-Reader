@@ -8,8 +8,9 @@
   :root{
     color-scheme:light;
     --bg:#eef0f4;
+    --blur:blur(30px) saturate(180%);
     --bar:rgba(248,249,252,.78);
-    --surface:rgba(255,255,255,.86);
+    --surface:rgba(255,255,255,.72);
     --surface-2:rgba(244,245,248,.9);
     --thumb:#ffffff;
     --fg:#1d1d1f;
@@ -34,7 +35,7 @@
     color-scheme:light;
     --bg:#ebe0cb;
     --bar:rgba(243,234,216,.84);
-    --surface:rgba(251,245,233,.88);
+    --surface:rgba(251,245,233,.76);
     --surface-2:rgba(241,231,212,.9);
     --thumb:#fdf8ee;
     --fg:#3b3127;
@@ -55,7 +56,7 @@
     color-scheme:light;
     --bg:#ebe3d5;
     --bar:rgba(240,232,218,.84);
-    --surface:rgba(248,242,229,.88);
+    --surface:rgba(248,242,229,.76);
     --surface-2:rgba(238,230,213,.9);
     --thumb:#fbf7ee;
     --fg:#26211a;
@@ -76,7 +77,7 @@
     color-scheme:dark;
     --bg:#242426;
     --bar:rgba(44,44,46,.82);
-    --surface:rgba(46,46,49,.88);
+    --surface:rgba(42,42,46,.74);
     --surface-2:rgba(36,36,38,.92);
     --thumb:rgba(255,255,255,.15);
     --fg:#f5f5f7;
@@ -101,7 +102,7 @@
     color-scheme:dark;
     --bg:#000000;
     --bar:rgba(16,16,18,.88);
-    --surface:rgba(22,22,24,.94);
+    --surface:rgba(22,22,24,.78);
     --surface-2:rgba(12,12,14,.95);
     --thumb:rgba(255,255,255,.16);
     --fg:#f2f2f7;
@@ -131,7 +132,7 @@
     width:404px;
     max-height:600px;
     overflow-y:auto;
-    background:var(--bg);
+    background:radial-gradient(380px 300px at 5% 0%,color-mix(in srgb,var(--acc) 14%,transparent),transparent),var(--bg);
     color:var(--fg);
     font:13px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
     -webkit-font-smoothing:antialiased;
@@ -157,8 +158,8 @@
     gap:10px;
     padding:12px 15px;
     background:var(--bar);
-    -webkit-backdrop-filter:blur(24px) saturate(180%);
-    backdrop-filter:blur(24px) saturate(180%);
+    -webkit-backdrop-filter:var(--blur);
+    backdrop-filter:var(--blur);
     box-shadow:var(--glass-edge);
     border-bottom:.5px solid var(--line);
   }
@@ -248,8 +249,11 @@
   .sec-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin:0 4px 6px}
   .sec-title{margin:0;font-size:12px;font-weight:600;color:var(--fg);letter-spacing:-.005em}
   .sec-sub{font-size:11px;color:var(--mut)}
+  #setupGuide{border:0;background:transparent;color:var(--acc);font:inherit;font-size:12px;cursor:pointer}
+  #setupGuide:hover{text-decoration:underline}
   .card{
     background:var(--surface);
+    backdrop-filter:var(--blur);
     border:.5px solid var(--line);
     border-radius:12px;
     box-shadow:var(--card-shadow),var(--glass-edge);
@@ -588,6 +592,10 @@
 
   code{font-family:ui-monospace,"SF Mono",Consolas,monospace;font-size:.92em}
   @media (prefers-reduced-motion:reduce){*{transition:none !important;animation:none !important}}
+  @media (prefers-reduced-transparency:reduce),(forced-colors:active){
+    :root[data-theme],:root{--blur:none;--bar:var(--bg);--surface:var(--bg)}
+    body{background:var(--bg)}
+  }
 </style>
 </head>
 <body>
@@ -665,12 +673,20 @@
       <div>
         <div class="sec-head">
           <h2 class="sec-title">Documents &amp; web pages</h2>
+          <button type="button" id="setupGuide" class="sec-sub">Setup guide</button>
         </div>
         <div class="card">
           <label class="card-row">
             <span class="copy">
-              <span class="name">Open PDFs &amp; books in Kodabra</span>
-              <span class="desc">Automatically open web and local document links in the reader.</span>
+              <span class="name">Open online files automatically</span>
+              <span class="desc">Open supported web links to PDFs, ebooks, comics, Markdown and text in Kodabra.</span>
+            </span>
+            <span class="sw"><input type="checkbox" id="autoOpenOnline"><em></em></span>
+          </label>
+          <label class="card-row">
+            <span class="copy">
+              <span class="name">Open local files automatically</span>
+              <span class="desc">Open supported file URLs in Kodabra. Enable file access in your browser first.</span>
             </span>
             <span class="sw"><input type="checkbox" id="autoOpenPdf"><em></em></span>
           </label>
@@ -706,6 +722,41 @@
     </section>
 
     <section class="pane" role="tabpanel" id="panel-reading" aria-labelledby="tab-reading" data-pane="reading" hidden>
+      <div>
+        <div class="sec-head">
+          <h2 class="sec-title">Reading breaks</h2>
+        </div>
+        <div class="card">
+          <label class="card-row">
+            <span class="copy"><span class="name">Rest your eyes</span>
+              <span class="desc">Remind me to look 20 feet (6 m) away while reading or editing.</span>
+            </span>
+            <span class="sw"><input type="checkbox" id="readingBreaks"><em></em></span>
+          </label>
+          <div id="breakOptions" hidden>
+            <label class="card-row">
+              <span class="copy"><span class="name">Remind me every</span></span>
+              <select id="breakMinutes">
+                <option value="10">10 minutes</option><option value="15">15 minutes</option>
+                <option value="20">20 minutes</option><option value="30">30 minutes</option>
+              </select>
+            </label>
+            <label class="card-row">
+              <span class="copy"><span class="name">Rest for</span></span>
+              <select id="restSeconds">
+                <option value="20">20 seconds</option><option value="30">30 seconds</option>
+                <option value="60">1 minute</option>
+              </select>
+            </label>
+            <label class="card-row">
+              <span class="copy"><span class="name">Offer a breathing exercise</span>
+                <span class="desc">Add an optional five-minute guide to help you unwind during breaks.</span>
+              </span>
+              <span class="sw"><input type="checkbox" id="breathingGuide"><em></em></span>
+            </label>
+          </div>
+        </div>
+      </div>
       <div>
         <div class="sec-head">
           <h2 class="sec-title">Translation &amp; read aloud</h2>

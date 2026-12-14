@@ -4,11 +4,14 @@
   if (window.top !== window) return;
   const href = location.href.split('#')[0];
   if (/^(chrome|chrome-extension|devtools|about|edge):/i.test(location.protocol)) return;
-  const isPdf = document.contentType === 'application/pdf' || /\.pdf($|[?#])/i.test(location.pathname + location.search);
-  const isTxt = !isPdf && location.protocol === 'file:' && /\.txt($|[?#])/i.test(location.pathname);
-  if (!isPdf && !isTxt) return;
+  const isPdf = document.contentType === 'application/pdf' ||
+    (document.contentType !== 'text/html' && /\.pdf$/i.test(location.pathname));
+  const webText = /^https?:$/.test(location.protocol) && /^text\/(plain|markdown|x-markdown)$/i.test(document.contentType);
+  const isTxt = (location.protocol === 'file:' || webText) && /\.txt$/i.test(location.pathname);
+  const isMarkdown = webText && /\.(?:md|markdown|mdown|mkd|mkdn)$/i.test(location.pathname);
+  if (!isPdf && !isTxt && !isMarkdown) return;
 
-  const formatExt = isPdf ? 'pdf' : 'txt';
+  const formatExt = isPdf ? 'pdf' : isMarkdown ? 'md' : 'txt';
   const readerUrl = chrome.runtime.getURL('viewer/viewer.html') + '?file=' + encodeURIComponent(href);
   const docIcon = chrome.runtime.getURL(`icons/formats/${formatExt}.png`);
   // The tab icon comes from this page, not from the reader frame.
@@ -63,7 +66,7 @@
     }
     frame.style.backgroundColor = data.color;
   });
-  const show = (theme, id) => {
+  const show = (theme, id, pageTheme) => {
     if (frame) return;
     showFormatIcon();
     frame = document.createElement('iframe');
@@ -73,7 +76,7 @@
     const safeTheme = Object.hasOwn(backgrounds, theme) ? theme : 'light';
     const backdrop = backgrounds[safeTheme];
     const scheme = safeTheme === 'dark' || safeTheme === 'black' ? 'dark' : 'light';
-    frame.src = readerUrl + '&theme=' + safeTheme + (id ? '&id=' + encodeURIComponent(id) : '');
+    frame.src = readerUrl + '&theme=' + safeTheme + '&pageTheme=' + encodeURIComponent(pageTheme || 'adaptive') + (id ? '&id=' + encodeURIComponent(id) : '');
     cover.textContent += `html{color-scheme:only ${scheme};background:${backdrop}!important}`;
     frame.style.cssText = `position:fixed;inset:0;width:100%;height:100%;border:0;color-scheme:light dark;z-index:2147483647;background:${backdrop}`;
     document.documentElement.append(frame);
@@ -93,17 +96,17 @@
 
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     if (msg?.type !== 'kodabra:showReader') return;
-    show(msg.theme);
+    show(msg.theme, msg.id, msg.pageTheme);
     reply({ ok: true });
   });
 
   (async () => {
     try {
       const answer = await chrome.runtime.sendMessage({ type: 'kodabra:shouldOpenPdf', url: href });
-      if (answer?.show) show(answer.theme, answer.id);
+      if (answer?.show) show(answer.theme, answer.id, answer.pageTheme);
       else if (!frame) revealNative();
     } catch {
-      location.assign(readerUrl);
+      revealNative();
     }
   })();
 })();

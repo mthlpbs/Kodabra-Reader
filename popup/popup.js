@@ -1,16 +1,18 @@
+import { COMPANION_STATUS, probeCompanion, sendCompanionMessage, detectBrowserName, downloadCompanion, isWindows } from '../shared/companion.js';
 import { effectiveReaderTheme, getSettings, setSettings } from '../shared/settings.js';
 import { enginesFrom, activeEngine, cleanEngine, DEFAULT_ENGINES } from '../shared/search.js';
-import { getElevenKey, setElevenKey, listVoices, listSpeechModels, getSubscription, voicesForPlan, voiceLabel } from '../shared/eleven.js';
+import { cachedEleven, cleanKey, creditsLabel, getElevenKey, setElevenKey, listVoices, listSpeechModels, getSubscription, voicesForPlan, voiceLabel } from '../shared/eleven.js';
 import { listFolders, addFolderHandle, addFolderByPath, removeFolder, setFolderRootUrl, onFoldersChanged } from '../shared/folders.js';
 import { normalizeFolderRootUrl } from '../shared/folder-filter.js';
 
-const FIELDS = ['targetLang', 'ttsRate', 'ttsVoice', 'elevenModel', 'autoOpenPdf', 'showSelectionBubble', 'syncThemeWithPage'];
+const FIELDS = ['readingBreaks', 'breakMinutes', 'restSeconds', 'breathingGuide', 'targetLang', 'ttsRate', 'ttsVoice', 'elevenModel', 'autoOpenPdf', 'autoOpenOnline', 'showSelectionBubble', 'syncThemeWithPage'];
 
 async function save(patch) {
   return setSettings(patch);
 }
 export async function initSettings(root, themeRoot) {
   const $ = (id) => root.querySelector('#' + id);
+  $('setupGuide').onclick = () => chrome.tabs.create({ url: chrome.runtime.getURL('welcome/index.html') });
   function paintTheme(id) {
     const safe = id || 'light';
     themeRoot.dataset.theme = safe;
@@ -122,7 +124,9 @@ export async function initSettings(root, themeRoot) {
     }
   }
 
+  let catalogRevision = 0;
   async function loadElevenData(key) {
+    const revision = ++catalogRevision;
     const controls = $('elevenControls');
     if (!key) {
       if (controls) controls.hidden = true;
@@ -130,15 +134,24 @@ export async function initSettings(root, themeRoot) {
       paintModels([]);
       return;
     }
-    const [voices, sub, models] = await Promise.all([
-      listVoices(key),
-      getSubscription(key).catch(() => null),
-      listSpeechModels(key).catch(() => []),
-    ]);
-    const filtered = voicesForPlan(voices, sub);
-    await paintVoices(filtered);
-    paintModels(models);
-    if (controls) controls.hidden = !(filtered.length || models.length);
+    const data = await cachedEleven(key);
+    const paint = () => {
+      if (revision !== catalogRevision) return;
+      const filtered = voicesForPlan(data.voices, data.account);
+      paintVoices(filtered);
+      paintModels(data.models || []);
+      if (controls) controls.hidden = !(filtered.length || data.models?.length);
+      $('elevenState').textContent = creditsLabel(data.account) || 'A key is saved on this device.';
+    };
+    if (Object.keys(data).length) paint();
+    const [voices, sub, models] = await Promise.allSettled([listVoices(key), getSubscription(key), listSpeechModels(key)]);
+    if (revision !== catalogRevision) return;
+    if (voices.value) data.voices = voices.value;
+    if (sub.value) data.account = sub.value;
+    if (models.value) data.models = models.value;
+    paint();
+    if (voices.reason) $('elevenState').textContent = voices.reason.message;
+    else if (sub.reason) $('elevenState').textContent = [creditsLabel(data.account), 'Balance unavailable.'].filter(Boolean).join(' ');
   }
 
   await paintVoices([]);
@@ -147,8 +160,7 @@ export async function initSettings(root, themeRoot) {
   $('elevenKey').value = savedKey;
   $('elevenState').textContent = savedKey ? 'A key is saved on this device.' : '';
   if (savedKey) {
-    try { await loadElevenData(savedKey); }
-    catch (err) { $('elevenState').textContent = err?.message || 'That key could not load voices.'; }
+    loadElevenData(savedKey).catch(err => { $('elevenState').textContent = err?.message || 'That key could not load voices.'; });
   }
   $('elevenShow').onclick = () => {
     const input = $('elevenKey');
@@ -157,7 +169,7 @@ export async function initSettings(root, themeRoot) {
     $('elevenShow').textContent = show ? 'Hide' : 'Show';
   };
   $('elevenSave').onclick = async () => {
-    const key = $('elevenKey').value.trim();
+    const key = cleanKey($('elevenKey').value);
     await setElevenKey(key);
     if (!key) {
       $('elevenState').textContent = 'Key removed.';
@@ -167,7 +179,6 @@ export async function initSettings(root, themeRoot) {
     $('elevenState').textContent = 'Checking the key…';
     try {
       await loadElevenData(key);
-      $('elevenState').textContent = 'Key saved. Pick a voice and model below.';
     } catch (err) {
       if ($('elevenControls')) $('elevenControls').hidden = true;
       $('elevenState').textContent = err?.message || 'That key could not load voices.';
@@ -240,18 +251,20 @@ export async function initSettings(root, themeRoot) {
   root.querySelectorAll('a[href^="http"]').forEach((a) => {
     a.addEventListener('click', (e) => { e.preventDefault(); chrome.tabs.create({ url: a.href }); });
   });
+  $('breakOptions').hidden = !s.readingBreaks;
   const rateLabel = () => { $('ttsRateVal').textContent = (+$('ttsRate').value).toFixed(1) + '×'; };
   for (const k of FIELDS) {
     const el = $(k);
     if (!el) continue;
     if (el.type === 'checkbox') el.checked = !!s[k];
-    else if (s[k] != null && (el.tagName !== 'SELECT' || [...el.options].some((o) => o.value === s[k]))) el.value = s[k];
+    else if (s[k] != null && (el.tagName !== 'SELECT' || [...el.options].some((o) => o.value === String(s[k])))) el.value = s[k];
     if (k === 'ttsRate') { rateLabel(); el.addEventListener('input', rateLabel); }
     el.addEventListener('change', async () => {
-      const val = el.type === 'checkbox' ? el.checked : el.type === 'range' ? +el.value : el.value;
+      const val = el.type === 'checkbox' ? el.checked : (el.type === 'range' || k === 'breakMinutes' || k === 'restSeconds') ? +el.value : el.value;
       s[k] = val;
+      if (k === 'readingBreaks') $('breakOptions').hidden = !val;
       if (k === 'ttsVoice') syncElevenVoiceSelect();
-      if (k === 'syncThemeWithPage' && val) await save({ syncThemeWithPage: true, theme: s.theme });
+      if (k === 'syncThemeWithPage' && val && s.pageTheme !== 'adaptive') await save({ syncThemeWithPage: true, theme: s.theme });
       else await save({ [k]: val });
     });
   }
@@ -272,6 +285,7 @@ export async function initSettings(root, themeRoot) {
     const next = ch.settings?.newValue;
     if (!next) return;
     Object.assign(s, next);
+    $('breakOptions').hidden = !s.readingBreaks;
     refreshTheme();
     for (const k of FIELDS) {
       const el = $(k);
@@ -472,66 +486,6 @@ function initFoldersUI($, themeRoot) {
   void paintFolders();
 }
 
-const NATIVE_HOST_ID = 'com.kodabra.reader.companion';
-
-function detectBrowserName() {
-  const brands = (navigator.userAgentData?.brands || []).map((b) => String(b?.brand || '')).filter(Boolean);
-  const ua = navigator.userAgent || '';
-  const all = brands.join(' ') + ' ' + ua;
-  if (/\bDia\b/i.test(all)) return 'Dia';
-  if (/\bArc\b/i.test(all)) return 'Arc';
-  if (/\bEdg\b|Microsoft Edge/i.test(all)) return 'Microsoft Edge';
-  if (/\bBrave\b/i.test(all)) return 'Brave';
-  if (/\bVivaldi\b/i.test(all)) return 'Vivaldi';
-  if (/\bOPR\b|\bOpera\b/i.test(all)) return 'Opera';
-  if (brands.some((b) => /Google Chrome/i.test(b))) return 'Google Chrome';
-  if (/\bChromium\b/i.test(all)) return 'Chromium';
-  if (/\bChrome\b/i.test(ua)) return 'Google Chrome';
-  return 'Chromium';
-}
-
-function sendCompanionMessage(payload, timeout = 2000) {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('The companion did not respond.')), timeout);
-    try {
-      chrome.runtime.sendNativeMessage(NATIVE_HOST_ID, payload, (response) => {
-        clearTimeout(timer);
-        const error = chrome.runtime.lastError;
-        if (error) reject(new Error(error.message));
-        else resolve(response || {});
-      });
-    } catch (error) {
-      clearTimeout(timer);
-      reject(error);
-    }
-  });
-}
-
-const COMPANION_STATUS = 'desktopCompanionStatus';
-let companionProbe;
-
-async function probeCompanion() {
-  if (!companionProbe) {
-    companionProbe = (async () => {
-      try {
-        const status = await sendCompanionMessage({ cmd: 'status' });
-        if (status.installed) {
-          const cached = { ...status, checkedAt: Date.now() };
-          void chrome.storage.session?.set({ [COMPANION_STATUS]: cached }).catch(() => {});
-        }
-        return status;
-      } catch (error) {
-        void chrome.storage.session?.remove(COMPANION_STATUS).catch(() => {});
-        if (/host not found|specified native messaging host|access.*forbidden/i.test(error.message)) return {};
-        throw error;
-      } finally {
-        companionProbe = null;
-      }
-    })();
-  }
-  return companionProbe;
-}
-
 function initCompanionUI($) {
   const state = $('companionState');
   if (!state) return;
@@ -541,7 +495,6 @@ function initCompanionUI($) {
   const refresh = $('companionRefresh');
   const uninstall = $('companionUninstall');
   const note = $('companionNote');
-  const platform = navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || '';
 
   function setStatus(value, label) {
     badge.dataset.state = value;
@@ -559,7 +512,7 @@ function initCompanionUI($) {
     $('folderAdd').focus({ preventScroll: true });
   };
 
-  if (!/^win|\bwindows\b/i.test(platform)) {
+  if (!isWindows()) {
     $('companionActions').hidden = true;
     $('companionExplorer').hidden = true;
     setStatus('unsupported', 'Native integration is available on Windows');
@@ -567,7 +520,6 @@ function initCompanionUI($) {
   }
 
   const browser = detectBrowserName();
-  const setupPath = 'windows-shell/dist/KodabraReader-Setup.exe';
 
   function showStatus(result) {
     if (result.installed) {
@@ -609,11 +561,10 @@ function initCompanionUI($) {
 
   install.onclick = async () => {
     install.disabled = true;
-    const url = chrome.runtime.getURL(setupPath);
     setNote('Starting download…');
     try {
-      await chrome.downloads.download({ url, filename: 'KodabraReader-Setup.exe', saveAs: false });
-      setNote('Open KodabraReader-Setup.exe from your downloads, then check status here.');
+      await downloadCompanion();
+      setNote('Extract KodabraReader-Setup.zip, run KodabraReader-Setup.exe and select this browser. Then refresh the connection.');
     } catch (error) {
       setNote(error?.message || 'The download could not start.');
     } finally {

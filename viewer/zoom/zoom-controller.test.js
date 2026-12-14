@@ -1,3 +1,4 @@
+import { easedZoom } from './gesture.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -71,6 +72,25 @@ function createFakeScheduler() {
 }
 
 describe('ZoomController & helpers', () => {
+  it('eases book pinches from the visible scale and settles once after a reversal', () => {
+    const sched = createFakeScheduler();
+    const settled = [];
+    const ctrl = new ZoomController({ ...sched, interpolate: easedZoom, pinchDuration: 85,
+      onSettle: snap => settled.push(snap.rendered) });
+    ctrl.pinch(1.25);
+    assert.equal(ctrl.current, 1);
+    sched.advanceBy(32);
+    const midway = ctrl.current;
+    assert.equal(midway, easedZoom(1, 1.25, 32 / 85));
+    ctrl.pinch(0.8);
+    assert.equal(ctrl.current, midway);
+    sched.advanceBy(32);
+    assert.ok(ctrl.current < midway && ctrl.current > 1);
+    sched.advanceBy(SETTLE_DELAY_MS);
+    assert.deepEqual(settled, [1]);
+    assert.equal(ctrl.current, 1);
+  });
+
   it('steps climb to the next preset, walk the whole ladder, and stop at 25% and 500%', () => {
     const sched = createFakeScheduler();
     const ctrl = new ZoomController({ initialZoom: 0.25, reducedMotion: true, ...sched });

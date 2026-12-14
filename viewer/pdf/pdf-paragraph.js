@@ -154,10 +154,13 @@ export function renderParagraphText(editor, annotation) {
     span.dataset.textRun = index;
     span.textContent = text;
     Object.assign(span.style, {
-      fontFamily: style.css.family,
-      fontSize: `${style.sizeRatio * 100}%`,
-      fontStyle: style.css.style,
-      fontWeight: style.css.weight,
+      fontFamily: style.css?.family || '',
+      color: style.color || '',
+      textDecorationLine: [style.underline && 'underline', style.strike && 'line-through'].filter(Boolean).join(' '),
+      textDecorationStyle: style.ulStyle || '',
+      fontSize: `${(style.sizeRatio ?? 1) * 100}%`,
+      fontStyle: style.css?.style || '',
+      fontWeight: style.css?.weight || '',
       // Keep mixed-font glyphs from changing the paragraph's baseline grid.
       lineHeight: '0',
       position: style.raise ? 'relative' : '',

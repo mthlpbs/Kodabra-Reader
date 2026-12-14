@@ -188,10 +188,15 @@ async function blobUrlToDataUrl(url) {
  * Serialize an inline <svg> element as a standalone SVG document, embedding any blob: images.
  */
 export async function serializeSvgElement(svgEl, scale = 1) {
+  return new XMLSerializer().serializeToString(await cloneSvgElement(svgEl, scale));
+}
+
+export async function cloneSvgElement(svgEl, scale = 1) {
   const s = scale > 0 ? scale : 1;
   const clone = svgEl.cloneNode(true);
-  clone.setAttribute('xmlns', XMLNS_SVG);
-  clone.setAttribute('xmlns:xlink', XMLNS_XLINK);
+  // XMLSerializer supplies the correct declarations, including xlink when used.
+  clone.removeAttribute('xmlns');
+  clone.removeAttribute('xmlns:xlink');
 
   const rect = svgEl.getBoundingClientRect();
   const w = Math.max(1, Math.round(rect.width / s) || parseFloat(svgEl.getAttribute('width')) || 300);
@@ -215,7 +220,7 @@ export async function serializeSvgElement(svgEl, scale = 1) {
       } catch { /* keep existing href */ }
     }
   }
-  return new XMLSerializer().serializeToString(clone);
+  return clone;
 }
 
 async function isSvgImageSrc(src) {
