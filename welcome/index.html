@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Welcome to Kodabra Reader</title>
+<link rel="stylesheet" href="welcome.css">
+<script type="module" src="welcome.js"></script>
+</head>
+<body>
+<main>
+  <aside aria-label="Theme preview">
+    <div class="brand"><img src="../icons/icon128.png" alt="">Kodabra Reader</div>
+    <figure aria-hidden="true">
+      <div class="book">
+        <div class="binding"></div>
+        <div class="leaf">
+          <svg viewBox="0 0 320 430" preserveAspectRatio="xMidYMid slice">
+            <defs>
+              <linearGradient id="sky" x2="0" y2="1"><stop stop-color="var(--sky)"/><stop offset=".64" stop-color="var(--horizon)"/></linearGradient>
+              <linearGradient id="lake" x2="0" y2="1"><stop stop-color="#afbfc6"/><stop offset="1" stop-color="#335176"/></linearGradient>
+            </defs>
+            <rect width="320" height="430" fill="url(#sky)"/>
+            <circle cx="190" cy="221" r="54" fill="#fff2c7"/>
+            <path fill="#929bb8" d="M0 191l64 30 28-11 22 16 34 6 36 24 42-22 22 4 72-45V430H0"/>
+            <path fill="#5d7497" d="M0 216l56 12 60 32 48 8 48-12 61-24 47-41V430H0"/>
+            <path fill="url(#lake)" d="M0 272h320v158H0z"/>
+            <path stroke="#fff0c3" stroke-width="2" opacity=".8" d="M161 274h43m-36 5h50m-40 7h21m-37 5h45m-32 9h20m-14 11h23m-32 12h12"/>
+            <path fill="#304969" d="M0 213l49 38 47 13 59 18L0 298zm320 10-36 17-25 22-49 12 110 10z"/>
+            <path fill="#1e3253" d="M320 248l-40 26-75 26 115 14zM0 252l56 24 86 29L0 328z"/>
+            <path fill="#122340" d="M0 289l51 27 76 32 87-16 64-37 42-21v156H0z"/>
+            <g fill="none" stroke="#29374e" stroke-width="2"><path d="M84 174q8 0 11 5 4-6 12-7m-2-9q6-1 8 3 4-5 10-5m-53 28q5-1 8 3 3-5 8-5"/></g>
+          </svg>
+          <div class="title">The Quiet<br>Hours</div>
+          <span class="ornament">✦</span>
+        </div>
+      </div>
+    </figure>
+    <div class="formats" aria-label="Supported formats">PDF · EPUB · MOBI · FB2 · CBZ · CBR · MD · TXT</div>
+  </aside>
+  <section class="setup">
+    <header><div class="progress"><i></i><i></i><span id="step">1 of 2</span></div><button id="skip">Skip setup</button></header>
+    <div id="preferences">
+      <h1 tabindex="-1">Welcome to Kodabra</h1>
+      <p>Read books, mark up PDFs and listen to documents in one place. Pick a look to get started.</p>
+      <fieldset><legend>Reading theme</legend>
+        <div id="themes"></div>
+      </fieldset>
+      <div class="choices">
+        <label><span>Open online files automatically<small>Use Kodabra for supported document links.</small></span><input type="checkbox" role="switch" id="autoOpenOnline" checked></label>
+        <label><span>Open local files automatically<small>Read file links from this device in your browser.</small></span><input type="checkbox" role="switch" id="autoOpenPdf" checked></label>
+        <label><span>Reading breaks<small>Look 20 feet away for 20 seconds every 20 minutes. Customize in Settings → Reading.</small></span><input type="checkbox" role="switch" id="readingBreaks"></label>
+      </div>
+    </div>
+    <div id="desktop" hidden>
+      <h1 tabindex="-1">Connect your files</h1>
+      <p>These steps are optional. You can always open a file from your library or drag it into the reader.</p>
+      <article id="access">
+        <h2>Local file access</h2>
+        <p id="accessText">Turn on “Allow access to file URLs” in extension details. Setup will resume here automatically.</p>
+        <button class="secondary" id="details">Open extension details ↗</button>
+      </article>
+      <article>
+        <h2>Desktop Companion</h2>
+        <p id="companionText">Connect File Explorer for cover thumbnails and double-click opening.</p>
+        <div id="actions" hidden><button class="secondary" id="install">Download Windows setup</button><button id="refresh">Check again</button></div>
+        <small id="status" role="status"></small>
+      </article>
+    </div>
+    <footer><button id="back" hidden>← Back</button><button class="primary" id="next" disabled>Continue <span>→</span></button></footer>
+    <small id="error" role="alert"></small>
+  </section>
+</main>
+</body></html>

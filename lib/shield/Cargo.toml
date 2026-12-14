@@ -1,0 +1,20 @@
+[package]
+name = "kodabra-shield"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Browser build of Brave adblock-rust for the web sheet."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+adblock = { version = "0.13.6", default-features = true, features = ["css-validation"] }
+wasm-bindgen = "=0.2.100"
+console_error_panic_hook = "0.1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"

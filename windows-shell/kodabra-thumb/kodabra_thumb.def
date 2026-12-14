@@ -1,0 +1,4 @@
+LIBRARY kodabra-thumb
+EXPORTS
+  DllGetClassObject PRIVATE
+  DllCanUnloadNow   PRIVATE

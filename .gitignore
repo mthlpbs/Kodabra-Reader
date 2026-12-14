@@ -1,0 +1,12 @@
+/dist/
+/windows-shell/build/
+/windows-shell/dist/*.exe
+/windows-shell/kodabra-open/target/
+/windows-shell/kodabra-open/app.res
+/lib/shield/target/
+node_modules/
+*.pem
+*.pfx
+*.p12
+*.key
+.env
