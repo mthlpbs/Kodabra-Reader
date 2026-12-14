@@ -15,7 +15,7 @@
 ## Installation
 
 1. Go to **[Releases](https://github.com/mthlpbs/Kodabra-Reader/releases)** and choose the versioned **KodabraReader** ZIP under **Assets**. Extract it to a permanent folder. The release ZIP includes the runtime libraries.
-2. Open the extensions page in your browser. Use `chrome://extensions` in Chrome, `edge://extensions` in Edge or `dia://extensions` in Dia. Enable **Developer mode**, choose **Load unpacked** and select the folder containing `manifest.json`.
+2. Open your Chromium browser’s **Extensions** menu and select **Manage extensions**. Enable **Developer mode**, choose **Load unpacked** and select the folder containing `manifest.json`.
 3. In the setup guide, choose a theme and decide whether Kodabra should open supported web links and local files automatically. Both switches start on and work independently.
 4. For local file links, open **Connect your files → Open extension details** and enable **Allow access to file URLs**. Kodabra returns to the same setup step. Choose **Open library** to finish.
 
@@ -174,7 +174,7 @@ You can also get the [standalone setup archive from Releases](https://github.com
 
 Library links, thumbnails, progress, drafts and saved signatures can remain in local browser storage. The browser may synchronize preferences and book settings across devices. The Windows companion passes file information to the extension through a local connection.
 
-Online documents and linked resources contact their hosts. Translation sends text to Google, dictionary lookup sends the term to DictionaryAPI or Google, and visual search sends the selected image to Google Lens. ElevenLabs receives your API key and requested text when you use its voices. The extension keeps the key in local storage. The web popup updates its filter lists from EasyList and Brave.
+Online documents and linked resources contact their hosts. Translation sends text to Google, dictionary lookup sends the term to DictionaryAPI or Google, and visual search sends the selected image to Google Lens. ElevenLabs receives your API key and requested text when you use its voices. The extension keeps the key in local storage. The web popup downloads updates for EasyList, EasyPrivacy and [additional ad filters](https://github.com/brave/adblock-lists).
 
 ## License
 
