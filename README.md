@@ -122,7 +122,7 @@ English OCR runs locally. **Google Lens** sends the selected image to Google for
 
 ## Web and audio
 
-- **Select text on a web page.** Use the floating toolbar or the Kodabra context menu to read aloud, translate, look up a word or search. The dictionary can show pronunciation, audio, examples, definitions and synonyms.
+- **Select text in the reader.** Use the floating toolbar or the Kodabra context menu to read aloud, translate, look up a word or search. On other websites, the context menu still offers the same lookup tools. The dictionary can show pronunciation, audio, examples, definitions and synonyms.
 - **Look something up without losing your place.** Choose a search engine or add your own. Open supported links in a resizable web popup with navigation, pinning, full screen and desktop, tablet or phone layouts. The popup filters ads inside framed pages. Some sites prevent embedding.
 - **Listen while reading.** Choose a voice, adjust speed and pitch, pause or resume, and follow the current passage with theme-aware highlighting. Optional ElevenLabs integration adds voice and model selection, stability, similarity and usage information.
 

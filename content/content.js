@@ -1,12 +1,9 @@
-// kodabra Reader content script — selection bubble + card on regular web pages.
+// kodabra Reader content script — dictionary/translate card from the context menu.
+// The floating selection toolbar stays in the reader only, not on other websites.
 (() => {
   if (window.__inkwellContent) return;
   window.__inkwellContent = true;
   let lastRect = null;
-  let enabled = true;
-
-  chrome.storage.local.get('settings').then(({ settings }) => { enabled = settings?.showSelectionBubble !== false; });
-  chrome.storage.onChanged.addListener((c) => { if (c.settings) enabled = c.settings.newValue?.showSelectionBubble !== false; });
 
   const selRect = () => {
     const s = getSelection();
@@ -15,18 +12,6 @@
     return r.width || r.height ? r : null;
   };
 
-  document.addEventListener('mouseup', (e) => {
-    if (e.button !== 0 || !enabled) return;
-    if (e.composedPath().some((n) => n.tagName === 'INKWELL-LOOKUP')) return;
-    setTimeout(() => {
-      const text = getSelection().toString().trim();
-      const rect = selRect();
-      if (!text || !rect || text.length > 5000) return;
-      if (document.activeElement && /^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName)) return;
-      lastRect = rect;
-      window.InkLookup.showBubble(text, rect);
-    }, 10);
-  });
   document.addEventListener('contextmenu', () => { lastRect = selRect() || lastRect; window.InkLookup.hideBubble(); }, true);
 
   chrome.runtime.onMessage.addListener((msg, _s, reply) => {

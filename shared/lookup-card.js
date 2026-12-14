@@ -309,7 +309,7 @@
     };
   }
 
-  // Small floating toolbar shown after a text selection (optional, web pages)
+  // Small floating toolbar shown after a text selection in the reader.
   function showBubble(text, rect, extra = []) {
     ensureHost(); hideBubble();
     bubble = document.createElement('div'); bubble.className = 'bubble';

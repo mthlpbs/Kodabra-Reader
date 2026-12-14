@@ -19,7 +19,6 @@ export const DEFAULTS = {
   elevenModel: '',
   autoOpenPdf: true,
   autoOpenOnline: true,
-  showSelectionBubble: true,
   theme: 'light',
   pageTheme: 'adaptive',
   syncThemeWithPage: false,
