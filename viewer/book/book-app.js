@@ -6,7 +6,7 @@ import { overReaderText } from '../area-geometry.js';
 import { zoomControls, fontAccessButton, $, $$, h, icon, ib, esc, setSmoothText, attachHeaderHoverCard, uid, clamp, toast, prompt, showMenu, hideMenu, selectionMenu, placeAnchoredPop, HL_COLORS, TTS, kvGet, kvSet, downloadBlob, getSystemFonts, cachedSystemFonts, SYMBOL_FONT_RE, PAGE_THEMES, startLens, findBar, paintFindSteps, revealFindResult } from '../util.js';
 import { showDocumentProperties } from '../document-properties.js';
 import { parseEpub, parseMobi, parseFb2, parseTxt } from './parsers.js';
-import { ZoomController, EASE_DURATION_MS, ZOOM_PRESETS, isTinyPane, isSameZoom } from '../zoom/zoom-controller.js';
+import { ZoomController, ZOOM_PRESETS, isTinyPane, isSameZoom } from '../zoom/zoom-controller.js';
 import { computeColumnCount, computeLayoutPageSize, computePageGeometry, computePaneZoomFromSavedSize, DEFAULT_MAX_LINE_PT } from './page-geometry.js';
 import { indexChapterBlocks, captureAnchor, resolveAnchorRange, normalizeAnchor } from './text-anchor.js';
 import { extractChapterBlocksFromDom, paginateBlocks, findPageForAnchor, PaginationSession, RESIZE_DEBOUNCE_MS } from './epub-paginator.js';
@@ -16,7 +16,7 @@ import { svgMenuItems, imgMenuItems, tableMenuItems, linkMenuItems } from './boo
 import { nestFlatToc, renderTocTree, expandTocAncestors, estimateChapterStartPages, estimateBookPageStats, bookPageToChapterOffset } from '../toc-tree.js';
 
 const GAP = 64;
-const PINCH_EASE_MS = 85;
+const PINCH_EASE_MS = 160;
 const SCROLL_MIN_ZOOM = 0.4, SCROLL_MAX_ZOOM = 4;
 const FONTS = [['Georgia, serif', 'Georgia'], ['"Palatino Linotype","Book Antiqua",Palatino,serif', 'Palatino'], ['"Iowan Old Style","Charter","Bitstream Charter",serif', 'Charter'],
   ['"Times New Roman",Times,serif', 'Times'], ['system-ui,"Segoe UI",Roboto,sans-serif', 'System Sans'], ['Verdana,Geneva,sans-serif', 'Verdana'],
@@ -38,6 +38,34 @@ const DEF = {
 };
 
 let lastPaneState = null;
+
+// Whole pixels so a live zoom reflows when the column actually changes, not on fractional noise.
+function snapPageGeom(geom) {
+  const cols = geom.cols === 2 ? 2 : 1;
+  const colW = Math.max(1, Math.round(geom.colW));
+  const colH = Math.max(1, Math.round(geom.colH));
+  const colGap = Math.max(0, Math.round(geom.colGap));
+  const outerPad = Math.max(0, Math.round(geom.outerPad));
+  const topPad = Math.max(0, Math.round(geom.topPad));
+  const colViewportW = cols === 2 ? colW * 2 + colGap : colW;
+  const colStep = colW + colGap;
+  return {
+    ...geom,
+    cols,
+    colW,
+    colH,
+    colGap,
+    outerPad,
+    topPad,
+    paneW: Math.round(geom.paneW),
+    paneH: Math.round(geom.paneH),
+    spreadW: Math.max(1, Math.round(geom.spreadW)),
+    spreadH: Math.max(1, Math.round(geom.spreadH)),
+    colViewportW,
+    colStep,
+    spreadStep: cols * colStep,
+  };
+}
 
 function createPaginationWorker() {
   if (typeof Worker !== 'function') return null;
@@ -145,6 +173,11 @@ class BookReader {
       bookLayout: savedSettings.bookLayout ?? DEF.bookLayout,
     };
     this.data = { pos: { ch: 0, off: 0 }, bookmarks: [], highlights: [], ...((await kvGet('book:' + this.ctx.id)) || {}) };
+    this.data.highlights = Array.isArray(this.data.highlights) ? this.data.highlights : [];
+    this.savedHighlights = this.data.highlights.map((h) => ({ ...h }));
+    this.hlHistory = [this.data.highlights.map((h) => ({ ...h }))];
+    this.hlIndex = 0;
+    this.erasing = false;
     this.readingAnchor = normalizeAnchor(this.data.pos, 0);
 
     const savedPane = lastPaneState || (await kvGet('bookPaneState'));
@@ -188,6 +221,7 @@ class BookReader {
     this.zoomCtrl = new ZoomController({
       initialZoom: 1,
       interpolate: easedZoom,
+      easeDuration: 240,
       pinchDuration: PINCH_EASE_MS,
       reducedMotion: Boolean(this.reducedMotionQuery?.matches),
       onUpdate: (snap) => this.onZoomUpdate(snap),
@@ -232,8 +266,20 @@ class BookReader {
     this.settingsBtn = h('button', { class: 'ib', title: 'Appearance', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', html: icon('text-size'), onclick: (e) => this.settingsPop(e) });
     this.layoutBtn = h('button', { class: 'ib', title: 'Page setup', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', html: icon('page-setup'), onclick: (e) => this.layoutPop(e) });
     const downloadActions = this.ctx.downloadButton ? [this.ctx.downloadButton] : [];
-    right.append(ib('search', 'Search in book (Ctrl+F)', () => this.toggleSearch()), ib('lens', 'Text recognition via Google Lens', () => startLens()), ib('speak', 'Read aloud from here', () => this.listen()), this.bmBtn,
+    this.undoBtn = ib('undo', 'Undo (Ctrl+Z)', () => this.undoHighlights(), { hidden: true });
+    this.redoBtn = ib('redo', 'Redo (Ctrl+Y)', () => this.redoHighlights(), { hidden: true });
+    this.saveBtn = ib('save', 'Save highlights (Ctrl+S)', () => this.saveHighlights(), { hidden: true });
+    this.eraseBtn = ib('eraser', 'Erase highlights', () => this.toggleErase(), { hidden: true, 'aria-pressed': 'false' });
+    this.hlSep = h('span', { class: 'sep', hidden: true });
+    this.eraseCursor = h('div', { id: 'tool-cursor', hidden: true },
+      h('img', { alt: '', draggable: 'false', src: chrome.runtime.getURL('viewer/cursors/eraser.svg') }));
+    document.body.append(this.eraseCursor);
+    this.onEraseMove = (e) => this.moveEraseCursor(e);
+    addEventListener('pointermove', this.onEraseMove, true);
+    right.append(this.undoBtn, this.redoBtn, this.saveBtn, this.eraseBtn, this.hlSep,
+      ib('search', 'Search in book (Ctrl+F)', () => this.toggleSearch()), ib('lens', 'Text recognition via Google Lens', () => startLens()), ib('speak', 'Read aloud from here', () => this.listen()), this.bmBtn,
       ...downloadActions, this.settingsBtn, this.layoutBtn, h('span', { class: 'sep' }));
+    this.syncHighlightChrome();
     const fullBtn = $('#btn-full'); if (fullBtn) { fullBtn.hidden = false; window.InkChrome?.syncFull?.(); }
 
     this.pageBtn = h('button', {
@@ -282,7 +328,7 @@ class BookReader {
     this.pane.addEventListener('click', (e) => { if (this.content.contains(e.target)) this.onContentClick(e); });
     this.wrap.addEventListener('contextmenu', (e) => this.onContext(e));
     this.pane.addEventListener('mouseup', (e) => {
-      if (e.button !== 0 || !this.content.contains(e.target)) return;
+      if (this.erasing || e.button !== 0 || !this.content.contains(e.target)) return;
       clearTimeout(this.selBubbleTimer);
       this.selBubbleTimer = setTimeout(() => {
         this.selBubbleTimer = 0;
@@ -347,6 +393,7 @@ class BookReader {
     this.wrap.addEventListener('pointerdown', (e) => {
       clearTimeout(this.selBubbleTimer);
       this.selBubbleTimer = 0;
+      if (this.erasing && e.button === 0) { this.eraseStroke(e); return; }
       if (this.s.mode === 'scroll' && !e.target.closest('.cap-zoom')) this.finishScrollZoom();
       if (e.button === 0 && e.pointerType === 'mouse' && !e.defaultPrevented &&
           !e.shiftKey && !e.ctrlKey && !e.metaKey &&
@@ -391,6 +438,10 @@ class BookReader {
     if (e.target.closest?.('input,textarea,select,[contenteditable=true]') || $('.modal-bg')) return;
     const k = e.key, c = e.ctrlKey || e.metaKey;
     if (c && k.toLowerCase() === 'f') { e.preventDefault(); this.openSearch(); return; }
+    if (c && k.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); this.undoHighlights(); return; }
+    if (c && (k.toLowerCase() === 'y' || (k.toLowerCase() === 'z' && e.shiftKey))) { e.preventDefault(); this.redoHighlights(); return; }
+    if (c && k.toLowerCase() === 's') { e.preventDefault(); this.saveHighlights(); return; }
+    if (k === 'Escape' && this.erasing) { e.preventDefault(); this.setErasing(false); return; }
     if (c && (k === '=' || k === '+')) {
       e.preventDefault();
       if (this.s.mode === 'paged') this.stepZoom(1);
@@ -535,13 +586,14 @@ class BookReader {
       this._commitSeq = (this._commitSeq || 0) + 1;
       this.paginationSession?.cancelPendingResize();
       this.zoomStageRect = null;
-      this.lastPreviewZoom = this.renderedStageZoom;
-      this.lastLiveFrameAt = performance.now();
-      this.nextReflowAt = this.lastLiveFrameAt + EASE_DURATION_MS;
+      this.lastPreviewZoom = null;
+      this.liveGeomKey = '';
+      this._liveCol = this.page;
+      this.readingAnchor = this.captureReadingAnchor();
+      this.activeSurface.classList.remove('is-zooming');
       this.liveGovernor.start(this.ch);
     }
-    // Input can retarget an animation several times before its next frame.
-    if (snap.current === this.lastPreviewZoom && snap.phase !== 'settling') return;
+    if (snap.current === this.lastPreviewZoom) return;
     this.lastPreviewZoom = snap.current;
 
     if (this.isFixedChapter()) {
@@ -549,45 +601,48 @@ class BookReader {
       this.scaleFixedStage(snap.current);
       return;
     }
-    // Expensive chapters still reflow during the gesture, with transform previews
-    // between layouts. Never lock a chapter into preview-only zoom.
-    const t0 = performance.now();
-    const limited = !this.liveGovernor.canReflow(snap.current);
-    if (snap.current === this.renderedStageZoom && !this.zoomStageRect) return;
-    // Keep a short step on the compositor. During sustained zoom, periodically
-    // repaginate at the reading anchor and leave slower chapters time to paint.
-    const frameMs = t0 - this.lastLiveFrameAt;
-    this.lastLiveFrameAt = t0;
-    if (!this.geomState || (snap.phase !== 'settling' && t0 < this.nextReflowAt)) {
-      this.paintZoomPreview(snap);
-      return;
+    // Reflow at the eased zoom so line breaks follow the zoom instead of stretching.
+    this.reflowLive(snap.current);
+  }
+
+  /** Apply the current zoom to the visible chapter. Skip work when the pixel layout has not changed. */
+  reflowLive(zoom) {
+    if (!this.activeStage || !this.vp || !this.content) return false;
+    const room = this.paneRoom();
+    if (isTinyPane(room)) return false;
+    const cols = computeColumnCount(room.width, this.s.cols);
+    const geom = snapPageGeom(computePageGeometry(room, zoom, this.s, { cols }));
+    const key = [geom.paneW, geom.paneH, geom.spreadW, geom.spreadH, geom.colW, geom.colH, geom.colGap, geom.outerPad, geom.topPad, geom.cols].join('|');
+    if (key === this.liveGeomKey) {
+      const scale = zoom === 1 ? '' : `scale(${zoom})`;
+      if (this.activeSurface.style.transform !== scale) this.activeSurface.style.transform = scale;
+      this.renderedStageZoom = zoom;
+      return true;
     }
-    const ok = this.reflowInPlace(snap.current);
-    const now = performance.now();
-    const layoutMs = now - t0;
-    this.nextReflowAt = now + Math.max(limited ? 150 : 90, layoutMs * 5);
-    if (!ok) return;
-    this.zoomStageRect = null;
-    this.liveGovernor.record(snap.current, { layoutMs, frameMs });
+    this.liveGeomKey = key;
+    return this.reflowInPlace(zoom, this.readingAnchor, geom, true);
   }
 
   /**
    * Re-lay out the visible chapter at `zoom` in place (no staging, no swap) and
    * land on the page holding the reading anchor. Returns false if the pane is too small.
    */
-  reflowInPlace(zoom, anchor = this.readingAnchor) {
+  reflowInPlace(zoom, anchor = this.readingAnchor, geom = null, quiet = false) {
     if (!this.activeStage || !this.vp || !this.content) return false;
     const room = this.paneRoom();
     if (isTinyPane(room)) return false;
     const cols = computeColumnCount(room.width, this.s.cols);
-    const geom = computePageGeometry(room, zoom, this.s, { cols });
+    if (!geom) geom = snapPageGeom(computePageGeometry(room, zoom, this.s, { cols }));
     this.activeSurface.classList.remove('is-zooming');
     this.applyStageGeometry({ stage: this.activeStage, surface: this.activeSurface, vp: this.vp, content: this.content }, geom, zoom);
 
     const totalCols = Math.max(1, Math.round((this.vp.scrollWidth + geom.colGap) / geom.colStep));
-    const colIdx = this.measureAnchorPageInStage(this.vp, this.content, this.ch, anchor, geom, totalCols, zoom);
+    const prevCol = this.liveGesture ? this._liveCol : null;
+    const colIdx = this.measureAnchorPageInStage(this.vp, this.content, this.ch, anchor, geom, totalCols, zoom, prevCol);
+    this._liveCol = colIdx;
     const targetPage = Math.floor(colIdx / geom.cols) * geom.cols;
-    this.vp.scrollLeft = Math.floor(targetPage / geom.cols) * geom.spreadStep;
+    const nextLeft = Math.floor(targetPage / geom.cols) * geom.spreadStep;
+    if (this.vp.scrollLeft !== nextLeft) this.vp.scrollLeft = nextLeft;
 
     this.renderedStageZoom = zoom;
     this.geomState = geom;
@@ -599,20 +654,21 @@ class BookReader {
     this.spreadCount = Math.max(1, Math.ceil(totalCols / geom.cols));
     this.page = targetPage;
     this.lastPaneSize = { width: room.width, height: room.height };
-    this.layoutVer = (this.layoutVer || 0) + 1;
+    if (!quiet) this.layoutVer = (this.layoutVer || 0) + 1;
     return true;
   }
 
   scaleFixedStage(zoom) {
     const vpDim = this.chapterViewport(this.ch);
     this.activeSurface.classList.remove('is-zooming');
-    this.activeStage.style.width = vpDim.width * zoom + 'px';
-    this.activeStage.style.height = vpDim.height * zoom + 'px';
+    // Integer stage boxes avoid subpixel recentering jitter while the zoom eases.
+    this.activeStage.style.width = Math.round(vpDim.width * zoom) + 'px';
+    this.activeStage.style.height = Math.round(vpDim.height * zoom) + 'px';
     this.activeSurface.style.transform = zoom === 1 ? '' : `scale(${zoom})`;
     this.renderedStageZoom = zoom;
   }
 
-  /** Transform preview for continuous gestures and expensive chapters. */
+  /** Transform preview while a zoom gesture is in flight (reflow happens on settle). */
   paintZoomPreview(snap) {
     if (!snap || this.s.mode !== 'paged' || !this.activeSurface || !this.activeStage) return;
     if (!this.zoomStageRect) this.zoomStageRect = this.activeStage.getBoundingClientRect();
@@ -625,8 +681,9 @@ class BookReader {
     const h = stageRect?.height || 0;
     const relX = snap.pivot && w ? clamp(snap.pivot.x - stageRect.left, 0, w) : w / 2;
     const relY = snap.pivot && h ? clamp(snap.pivot.y - stageRect.top, 0, h) : h / 2;
-    const tx = relX * (1 - preview);
-    const ty = relY * (1 - preview);
+    // Whole pixels keep the scaled glyphs from shimmering on the rasterizer.
+    const tx = Math.round(relX * (1 - preview));
+    const ty = Math.round(relY * (1 - preview));
     const largeSurface = this.geomState && (this.geomState.spreadW * this.geomState.spreadH > 2_500_000);
     this.activeSurface.classList.toggle('is-zooming', !largeSurface);
     this.activeSurface.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${scale})`;
@@ -649,11 +706,12 @@ class BookReader {
       this.applyFixedChapterScale(snap.rendered);
       return;
     }
-    // Final layout at the exact target. After a live gesture this is already in place,
-    // so skip redundant work; after a stretched fallback it reflows once.
+    // The gesture already reflowed toward this zoom. Lay out once more only if it never landed.
     if (this.activeStage && this.geomState && this.chapterEl(this.ch)) {
       const alreadyAtTarget = !previewActive && this.renderedStageZoom === snap.rendered;
       if (!alreadyAtTarget) this.reflowInPlace(snap.rendered);
+      else this.layoutVer = (this.layoutVer || 0) + 1;
+      this.liveGeomKey = '';
       this.afterMove({ preserveAnchor: true });
       return;
     }
@@ -1117,7 +1175,7 @@ class BookReader {
     this.afterMove({ preserveAnchor: pageOverride == null });
   }
 
-  measureAnchorPageInStage(vp, content, ch, anchor, geom, totalCols, scale) {
+  measureAnchorPageInStage(vp, content, ch, anchor, geom, totalCols, scale, prevCol = null) {
     const chEl = content.querySelector(`.bk-ch[data-ch="${ch}"]`);
     if (!chEl) return 0;
     const norm = normalizeAnchor(anchor, ch);
@@ -1126,12 +1184,20 @@ class BookReader {
     const range = resolveAnchorRange(chEl, norm, this.lens[ch]);
     const rect = range?.getClientRects?.()[0] || range?.getBoundingClientRect?.();
     if (!rect || (!rect.width && !rect.height)) {
+      if (Number.isInteger(prevCol)) return clamp(prevCol, 0, totalCols - 1);
       const frac = clamp((norm.off || 0) / Math.max(1, this.lens[ch]), 0, 1);
       return clamp(Math.floor(frac * totalCols), 0, totalCols - 1);
     }
     const vpRect = vp.getBoundingClientRect();
     const layoutX = (rect.left - vpRect.left) / (scale || 1) + vp.scrollLeft;
-    return clamp(Math.floor((layoutX + 2) / geom.colStep), 0, totalCols - 1);
+    const raw = (layoutX + 2) / geom.colStep;
+    let colIdx = clamp(Math.floor(raw), 0, totalCols - 1);
+    // Ignore a one-column flicker while the anchor sits on the boundary between layouts.
+    if (Number.isInteger(prevCol) && colIdx !== prevCol && Math.abs(colIdx - prevCol) === 1) {
+      const edge = Math.max(colIdx, prevCol);
+      if (Math.abs(raw - edge) < 0.22) colIdx = prevCol;
+    }
+    return colIdx;
   }
 
   /* ============ rendering ============ */
@@ -1560,7 +1626,116 @@ class BookReader {
     }
     return this.tocTitles.get(ch);
   }
-  save() { clearTimeout(this.svt); this.svt = setTimeout(() => kvSet('book:' + this.ctx.id, this.data), 400); }
+  save() {
+    clearTimeout(this.svt);
+    this.svt = setTimeout(() => kvSet('book:' + this.ctx.id, { ...this.data, highlights: this.savedHighlights || this.data.highlights }), 400);
+  }
+  isDirty() { return this.highlightsDirty(); }
+  highlightsDirty() {
+    return JSON.stringify(this.data.highlights) !== JSON.stringify(this.savedHighlights);
+  }
+  commitHighlightChange() {
+    this.hlHistory = this.hlHistory.slice(0, this.hlIndex + 1);
+    this.hlHistory.push(this.data.highlights.map((h) => ({ ...h })));
+    if (this.hlHistory.length > 50) {
+      this.hlHistory.shift();
+    } else {
+      this.hlIndex++;
+    }
+    this.sidebarRefresh('hl');
+    this.syncHighlightChrome();
+  }
+  undoHighlights() {
+    if (this.hlIndex <= 0) return;
+    this.hlIndex--;
+    this.restoreHighlightSnapshot();
+  }
+  redoHighlights() {
+    if (this.hlIndex >= this.hlHistory.length - 1) return;
+    this.hlIndex++;
+    this.restoreHighlightSnapshot();
+  }
+  restoreHighlightSnapshot() {
+    this.data.highlights = this.hlHistory[this.hlIndex].map((h) => ({ ...h }));
+    this.repaintHighlights();
+    this.sidebarRefresh('hl');
+    this.syncHighlightChrome();
+  }
+  repaintHighlights() {
+    for (const m of $$('mark.bk-hl', this.wrap)) {
+      const p = m.parentNode;
+      while (m.firstChild) p.insertBefore(m.firstChild, m);
+      m.remove();
+      p?.normalize();
+    }
+    for (const el of $$('.bk-ch', this.wrap)) this.applyHighlights(el, +el.dataset.ch);
+  }
+  saveHighlights() {
+    if (!this.highlightsDirty()) return;
+    this.savedHighlights = this.data.highlights.map((h) => ({ ...h }));
+    this.hlHistory = [this.data.highlights.map((h) => ({ ...h }))];
+    this.hlIndex = 0;
+    this.save();
+    this.syncHighlightChrome();
+    toast('Changes are saved', '', 1400);
+  }
+  syncHighlightChrome() {
+    const dirty = this.highlightsDirty();
+    const canUndo = this.hlIndex > 0;
+    const canRedo = this.hlIndex < this.hlHistory.length - 1;
+    const showEdits = dirty || canUndo || canRedo;
+    for (const btn of [this.undoBtn, this.redoBtn, this.saveBtn]) if (btn) btn.hidden = !showEdits;
+    if (this.undoBtn) this.undoBtn.disabled = !canUndo;
+    if (this.redoBtn) this.redoBtn.disabled = !canRedo;
+    if (this.saveBtn) this.saveBtn.disabled = !dirty;
+    const savedIds = new Set((this.savedHighlights || []).map((h) => h.id));
+    const hasSaved = this.data.highlights.some((h) => savedIds.has(h.id));
+    if (this.eraseBtn) this.eraseBtn.hidden = !hasSaved;
+    if (this.hlSep) this.hlSep.hidden = !showEdits && !hasSaved;
+    if (!hasSaved && this.erasing) this.setErasing(false);
+    else this.eraseBtn?.classList.toggle('on', !!this.erasing);
+  }
+  toggleErase() {
+    if (this.eraseBtn?.hidden) return;
+    this.setErasing(!this.erasing);
+  }
+  setErasing(on) {
+    this.erasing = !!on;
+    this.wrap?.classList.toggle('erasing', this.erasing);
+    this.eraseBtn?.classList.toggle('on', this.erasing);
+    this.eraseBtn?.setAttribute('aria-pressed', this.erasing ? 'true' : 'false');
+    if (!this.erasing && this.eraseCursor) this.eraseCursor.hidden = true;
+  }
+  moveEraseCursor(e) {
+    if (!this.erasing || !this.eraseCursor) return;
+    const over = e.target?.closest?.('.book-viewport');
+    if (!over || !this.wrap?.contains(over)) { this.eraseCursor.hidden = true; return; }
+    this.eraseCursor.hidden = false;
+    this.eraseCursor.style.transform = `translate3d(${e.clientX - 6}px, ${e.clientY - 17}px, 0)`;
+  }
+  eraseStroke(e) {
+    if (e.target.closest('button, input, textarea, select, a')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const removed = new Set();
+    const hit = (ev) => {
+      const mark = document.elementFromPoint(ev.clientX, ev.clientY)?.closest?.('mark.bk-hl');
+      if (!mark || !this.wrap.contains(mark) || removed.has(mark.dataset.hl)) return;
+      removed.add(mark.dataset.hl);
+      this.unwrap(mark.dataset.hl);
+    };
+    hit(e);
+    const move = (ev) => hit(ev);
+    const up = () => {
+      removeEventListener('pointermove', move, true);
+      removeEventListener('pointerup', up, true);
+      if (!removed.size) return;
+      this.data.highlights = this.data.highlights.filter((h) => !removed.has(h.id));
+      this.commitHighlightChange();
+    };
+    addEventListener('pointermove', move, true);
+    addEventListener('pointerup', up, true);
+  }
 
   /* ============ highlights ============ */
   applyHighlights(chEl, ch) {
@@ -1595,7 +1770,7 @@ class BookReader {
   addHighlight(color = '#ffd400', style = 'hl', note = '') {
     const o = this.selectionOffsets(); if (!o || o.end <= o.start) return null;
     const hl = { id: uid(), ch: o.ch, start: o.start, end: o.end, text: o.text.trim().slice(0, 2000), color, style, note, created: Date.now() };
-    this.data.highlights.push(hl); this.save();
+    this.data.highlights.push(hl); this.commitHighlightChange();
     this.wrapRange(o.chEl, hl);
     getSelection().removeAllRanges(); window.InkLookup.hideBubble();
     this.sidebarRefresh('hl');
@@ -1604,10 +1779,10 @@ class BookReader {
   async editNote(hl) {
     const v = await prompt('Note', hl.note || '', { multiline: true, placeholder: 'Write your thoughts…' });
     if (v == null) return;
-    hl.note = v; this.save(); this.unwrap(hl.id); const el = this.chapterEl(hl.ch); if (el) this.wrapRange(el, hl);
+    hl.note = v; this.unwrap(hl.id); const el = this.chapterEl(hl.ch); if (el) this.wrapRange(el, hl); this.commitHighlightChange();
     this.sidebarRefresh('hl');
   }
-  removeHighlight(id) { this.data.highlights = this.data.highlights.filter((x) => x.id !== id); this.unwrap(id); this.save(); this.sidebarRefresh('hl'); }
+  removeHighlight(id) { this.data.highlights = this.data.highlights.filter((x) => x.id !== id); this.unwrap(id); this.commitHighlightChange(); }
 
   onContext(e) {
     if (e.target.closest?.('input, textarea, select, [contenteditable=true]')) return;
@@ -1685,7 +1860,7 @@ class BookReader {
     const hl = this.data.highlights.find((x) => x.id === mark.dataset.hl);
     if (!hl) return [];
     return [
-      { colors: HL_COLORS, run: (c) => { hl.color = c; this.save(); this.unwrap(hl.id); this.wrapRange(this.chapterEl(hl.ch), hl); this.sidebarRefresh('hl'); } },
+      { colors: HL_COLORS, run: (c) => { hl.color = c; this.unwrap(hl.id); this.wrapRange(this.chapterEl(hl.ch), hl); this.commitHighlightChange(); } },
       { icon: 'note', label: hl.note ? 'Edit note' : 'Add note', run: () => this.editNote(hl) },
       { icon: 'copy', label: 'Copy text', run: () => navigator.clipboard.writeText(hl.text) },
       { icon: 'speak', label: 'Read aloud', run: () => TTS.speakText(hl.text) },
@@ -1699,6 +1874,7 @@ class BookReader {
   }
 
   onContentClick(e) {
+    if (this.erasing) return;
     const mark = e.target.closest('mark.bk-hl');
     if (mark && getSelection().isCollapsed) { this.markMenu(e, mark); return; }
     this.references?.handleClick(e);
@@ -2430,6 +2606,8 @@ class BookReader {
     const chromeBtn = $('#btn-chrome'); if (chromeBtn) chromeBtn.hidden = false;
     const fullBtn = $('#btn-full'); if (fullBtn) fullBtn.hidden = true;
     removeEventListener('keydown', this.onKey);
+    removeEventListener('pointermove', this.onEraseMove, true);
+    this.eraseCursor?.remove();
     if (this.onReducedMotionChange && this.reducedMotionQuery?.removeEventListener) {
       this.reducedMotionQuery.removeEventListener('change', this.onReducedMotionChange);
     }
@@ -2458,7 +2636,7 @@ class BookReader {
       }
       this.data.pos = this.currentPos();
     } catch { /* ignore */ }
-    await kvSet('book:' + this.ctx.id, this.data);
+    await kvSet('book:' + this.ctx.id, { ...this.data, highlights: this.savedHighlights || this.data.highlights });
     for (const u of this.book?.urls || []) URL.revokeObjectURL(u);
     window.InkLookup.hideBubble();
   }

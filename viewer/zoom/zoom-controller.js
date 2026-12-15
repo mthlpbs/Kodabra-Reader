@@ -110,6 +110,7 @@ export class ZoomController {
     this._cancelTimeout = options.cancelTimeout || ((id) => clearTimeout(id));
     this.interpolate = options.interpolate ?? ((from, to, t) => from + (to - from) * t);
     this.pinchDuration = options.pinchDuration ?? 0;
+    this.easeDuration = options.easeDuration ?? EASE_DURATION_MS;
     this.onUpdate = options.onUpdate || null;
     this.onSettle = options.onSettle || null;
 
@@ -272,7 +273,7 @@ export class ZoomController {
     return true;
   }
 
-  _transitionTo(nextTarget, pivot, { immediate = false, duration = EASE_DURATION_MS } = {}) {
+  _transitionTo(nextTarget, pivot, { immediate = false, duration } = {}) {
     const clampedTarget = sanitizeZoom(nextTarget);
     this.target = clampedTarget;
     this.pivot = pivot;
@@ -292,7 +293,7 @@ export class ZoomController {
       from: this.current,
       to: clampedTarget,
       start: now,
-      duration,
+      duration: duration ?? this.easeDuration,
     };
     this.phase = 'easing';
     this._scheduleSettle(now);
