@@ -47,7 +47,7 @@
 
   let frame = null;
   const backgrounds = {
-    light: '#eef3fd', sepia: '#f2e5cc', parchment: '#eee8d9', dark: '#151d30', black: '#090e18',
+    light: '#eceef3', sepia: '#ece2cd', parchment: '#ebe3d5', dark: '#323234', black: '#19191b',
   };
   window.addEventListener('message', (event) => {
     if (!frame || event.source !== frame.contentWindow || event.origin !== new URL(readerUrl).origin) return;

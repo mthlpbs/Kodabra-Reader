@@ -94,10 +94,21 @@
     }
   } catch {}
 
-  if (root.dataset.openingDocument && (fmt !== 'pdf' || pageChoice === 'adaptive') && document.querySelector) {
-    document.querySelector('meta[name="theme-color"]').content = prefersDark ? '#1a1a1e' : '#fbfbfd';
-    document.querySelector('meta[name="color-scheme"]').content = prefersDark ? 'only dark' : 'only light';
-  }
+  // Paint the browser chrome from the reader theme before the viewer script loads.
+  const themeChrome = { light: '#eceef3', sepia: '#ece2cd', parchment: '#ebe3d5', dark: '#2b2b2b', black: '#000000' };
+  const themeWorkspace = { dark: '#323234', black: '#19191b' };
+  const resolved = root.dataset.theme;
+  const opening = root.dataset.openingDocument === 'true';
+  const scheme = resolved === 'dark' || resolved === 'black' ? 'dark' : 'light';
+  const color = opening && themeWorkspace[resolved]
+    ? themeWorkspace[resolved]
+    : resolved === 'black'
+      ? '#24252a'
+      : themeChrome[resolved] || themeChrome.light;
+  const themeMeta = document.querySelector('meta[name="theme-color"]');
+  const schemeMeta = document.querySelector('meta[name="color-scheme"]');
+  if (themeMeta) themeMeta.content = color;
+  if (schemeMeta) schemeMeta.content = 'only ' + scheme;
   document.title = docTitle ? `${docTitle} — Kodabra` : 'Kodabra Reader';
 
   const link = document.createElement('link');

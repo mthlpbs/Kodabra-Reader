@@ -240,21 +240,25 @@ document.addEventListener('mouseleave', () => {
 });
 const systemDark = matchMedia('(prefers-color-scheme: dark)');
 systemDark.addEventListener('change', syncReaderColors);
-const pageColors = { light: '#fbfbfd', sepia: '#d7b98a', parchment: '#f6efe0', dark: '#1a1a1e', black: '#000000' };
+// Browser chrome follows the reader theme, matching the surfaces in viewer.css.
+const themeChrome = { light: '#eceef3', sepia: '#ece2cd', parchment: '#ebe3d5', dark: '#2b2b2b', black: '#000000' };
+const themeWorkspace = { dark: '#323234', black: '#19191b' };
 
 function syncBrowserColor() {
   const root = document.documentElement;
-  const system = systemDark.matches ? 'dark' : 'light';
-  const followSystem = activeDocFormat && activeDocFormat !== 'pdf';
-  const blackHome = document.body.classList.contains('at-home') && root.dataset.theme === 'black';
-  const theme = blackHome ? 'black' : pageChoice === 'adaptive' || followSystem ? system : root.dataset.page;
-  const scheme = theme === 'black' || theme === 'dark' ? 'dark' : 'light';
-  const color = blackHome ? '#24252a' : pageColors[theme] || pageColors[system];
+  const theme = root.dataset.theme || 'light';
+  const scheme = theme === 'dark' || theme === 'black' ? 'dark' : 'light';
+  const atHome = document.body.classList.contains('at-home');
+  const color = atHome && theme === 'black'
+    ? '#24252a'
+    : !atHome && themeWorkspace[theme]
+      ? themeWorkspace[theme]
+      : themeChrome[theme] || themeChrome.light;
   document.querySelector('meta[name="theme-color"]').content = color;
   document.querySelector('meta[name="color-scheme"]').content = 'only ' + scheme;
-  root.style.colorScheme = followSystem ? 'only ' + scheme : '';
-  // Keep controls legible when the chosen reader palette differs from the browser.
-  document.body.style.colorScheme = followSystem ? (/^(dark|black)$/.test(root.dataset.theme) ? 'only dark' : 'only light') : '';
+  const readingText = activeDocFormat && activeDocFormat !== 'pdf';
+  root.style.colorScheme = readingText ? 'only ' + scheme : '';
+  document.body.style.colorScheme = readingText ? 'only ' + scheme : '';
   if (hostedPdf) window.parent.postMessage({ type: 'kodabra:pageColor', color, scheme }, '*');
 }
 function applyPageTheme(resolved) {
