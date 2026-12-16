@@ -25,6 +25,7 @@ export const DEFAULTS = {
   searchEngineId: 'google',
   searchEngines: DEFAULT_ENGINES.map((e) => ({ ...e })),
   openLinksInSheet: false,
+  showSelectionToolbar: false,
   chromeAutoHide: {},
 };
 

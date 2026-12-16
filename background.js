@@ -5,35 +5,161 @@ import { onlineRules, onlineRuleIds } from './shared/online-files.js';
 // Context menus, Google web translate, dictionary lookups, text-to-speech, PDF auto-open.
 
 import { effectiveReaderTheme, getSettings, setSettings, initializeBrowserColors } from './shared/settings.js';
+import { activeEngine, searchUrl } from './shared/search.js';
 import { canKeepLocalAddress } from './shared/original-file-address.js';
 import { warmShield, cosmeticCss, genericCss, filterUrls } from './lib/shield/engine.js';
 import { getElevenKey, synthesize, getSubscription, listSpeechModels, isFreePlan, limitReason, creditCost, resetDue } from './shared/eleven.js';
 
 watchFileAccess(chrome);
 
-/* ---------------- Context menus ---------------- */
 function createMenus() {
-  chrome.contextMenus.removeAll(() => {
-    chrome.contextMenus.create({ id: 'ink-root', title: 'kodabra: “%s”', contexts: ['selection'] });
-    chrome.contextMenus.create({ id: 'ink-read', parentId: 'ink-root', title: '🔊  Read aloud', contexts: ['selection'] });
-    chrome.contextMenus.create({ id: 'ink-dict', parentId: 'ink-root', title: '📖  Dictionary', contexts: ['selection'] });
-    chrome.contextMenus.create({ id: 'ink-translate', parentId: 'ink-root', title: '🌐  Translate (Google)', contexts: ['selection'] });
-    chrome.contextMenus.create({ id: 'ink-sep', parentId: 'ink-root', type: 'separator', contexts: ['selection'] });
-    chrome.contextMenus.create({ id: 'ink-stop', parentId: 'ink-root', title: '⏹  Stop reading', contexts: ['selection'] });
-    chrome.contextMenus.create({
-      id: 'ink-open-link', title: 'Open with kodabra Reader', contexts: ['link'],
-      targetUrlPatterns: ['*://*/*.pdf*', '*://*/*.epub*', '*://*/*.mobi*', '*://*/*.fb2*', '*://*/*.txt*',
-        '*://*/*.md*', '*://*/*.markdown*', '*://*/*.cbz*', '*://*/*.cbr*', 'file:///*'],
-    });
-    chrome.contextMenus.create({ id: 'ink-open-page', title: 'Open this document in kodabra', contexts: ['page'],
-      documentUrlPatterns: ['*://*/*.pdf*', 'file:///*.pdf*', '*://*/*.epub*', 'file:///*.epub*', '*://*/*.md*', 'file:///*.md*', '*://*/*.markdown*', 'file:///*.markdown*', 'file:///*.txt*'] });
-  });
+  chrome.contextMenus.removeAll();
 }
 
 // Run the storage migration even when the reader has not been opened yet.
 function upgradeLibrary() {
   openInkwellDb().then(db => db.close()).catch(error => console.warn('Library upgrade failed', error));
 }
+const SEARCH_FRAME_RULE = 2;
+const searchFrameTabs = [];
+const POPUP_TYPES = ['sub_frame', 'xmlhttprequest', 'script', 'image', 'stylesheet', 'font', 'media', 'object', 'ping', 'other', 'websocket'];
+const GOOGLE_URLS = [
+  'https://www.google.com/',
+  'https://accounts.google.com/',
+  'https://myaccount.google.com/',
+  'https://lens.google.com/',
+  'https://ogs.google.com/',
+  'https://consent.google.com/',
+];
+const popupCookieTabs = new Set();
+const popupCookieIds = new Map();
+let nextPopupCookieId = 200;
+// Drop rules from older builds. Those rules removed the Cookie header, so the
+// popup stayed signed out even after the real cookies were copied.
+const staleCookieRules = Array.from({ length: 480 }, (_, index) => 200 + index);
+const cookieRulesReady = chrome.declarativeNetRequest?.updateSessionRules({ removeRuleIds: staleCookieRules }).catch(() => {}) || Promise.resolve();
+
+function cookiePair(cookie) {
+  if (!cookie?.name || /[\s;,\r\n]/.test(cookie.name) || /[\r\n]/.test(cookie.value || '')) return '';
+  return cookie.name + '=' + cookie.value;
+}
+function authFirst(name) {
+  return /^(SID|HSID|SSID|APISID|SAPISID|SIDCC|LOGIN_INFO|ACCOUNT_CHOOSER|OSID|LSID)$/i.test(name)
+    || name.startsWith('__Secure-') || name.startsWith('__Host-') ? 0 : 1;
+}
+function buildCookieHeader(list) {
+  const pairs = list.map(cookiePair).filter(Boolean)
+    .sort((a, b) => authFirst(a.slice(0, a.indexOf('='))) - authFirst(b.slice(0, b.indexOf('='))));
+  const kept = [];
+  let size = 0;
+  for (const pair of pairs) {
+    if (size + pair.length + 2 > 7000) continue;
+    kept.push(pair);
+    size += pair.length + 2;
+  }
+  return kept.join('; ');
+}
+function topLevelSite(url) {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === 'chrome-extension:') return parsed.origin;
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    const labels = parsed.hostname.split('.').filter(Boolean);
+    const host = labels.length <= 2 ? parsed.hostname : labels.slice(-2).join('.');
+    return parsed.protocol + '//' + host;
+  } catch {
+    return '';
+  }
+}
+async function writeCookieRule(id, header, host) {
+  const condition = { tabIds: [...popupCookieTabs], requestDomains: [host], resourceTypes: POPUP_TYPES };
+  const write = (requestHeaders) => chrome.declarativeNetRequest.updateSessionRules({
+    removeRuleIds: [id],
+    addRules: [{ id, priority: 100, action: { type: 'modifyHeaders', requestHeaders }, condition }],
+  });
+  try {
+    await write([{ header: 'cookie', operation: 'set', value: header }]);
+  } catch {
+    await write([{ header: 'cookie', operation: 'append', value: header }]);
+  }
+}
+async function mirrorCookie(cookie, pageUrl, site) {
+  if (!site || !cookiePair(cookie)) return;
+  const details = {
+    url: new URL(cookie.path || '/', pageUrl).href,
+    name: cookie.name,
+    value: cookie.value,
+    path: cookie.path || '/',
+    secure: true,
+    httpOnly: !!cookie.httpOnly,
+    sameSite: 'no_restriction',
+  };
+  if (!cookie.hostOnly && cookie.domain) {
+    details.domain = cookie.domain.startsWith('.') ? cookie.domain : '.' + cookie.domain;
+  }
+  if (!cookie.session && cookie.expirationDate) details.expirationDate = cookie.expirationDate;
+  const keys = [
+    { topLevelSite: site, hasCrossSiteAncestor: true },
+    { topLevelSite: site },
+  ];
+  for (const partitionKey of keys) {
+    try { await chrome.cookies.set({ ...details, partitionKey }); } catch { /* this partition shape is not accepted here */ }
+  }
+}
+async function shareHost(pageUrl, site) {
+  let host = '';
+  try { host = new URL(pageUrl).hostname.toLowerCase(); } catch { return; }
+  if (!host || !chrome.cookies?.getAll) return;
+  const list = await chrome.cookies.getAll({ url: pageUrl });
+  const header = buildCookieHeader(list);
+  if (header) {
+    let id = popupCookieIds.get(host);
+    if (!id) {
+      id = nextPopupCookieId++;
+      popupCookieIds.set(host, id);
+    }
+    await writeCookieRule(id, header, host);
+  }
+  if (site) await Promise.all(list.map((cookie) => mirrorCookie(cookie, pageUrl, site)));
+}
+async function allowPopupCookies(tabId, pageUrl, topUrl) {
+  if (!tabId || !pageUrl) return;
+  await cookieRulesReady;
+  popupCookieTabs.add(tabId);
+  const site = topLevelSite(topUrl || '');
+  const urls = new Set([pageUrl]);
+  try {
+    const host = new URL(pageUrl).hostname.toLowerCase();
+    if (host === 'google.com' || host.endsWith('.google.com')) {
+      for (const extra of GOOGLE_URLS) urls.add(extra);
+    }
+  } catch { /* the address itself is still shared below */ }
+  await Promise.all([...urls].map((url) => shareHost(url, site).catch(() => {})));
+}
+
+async function allowSearchFrame(tabId) {
+  if (!tabId || !chrome.declarativeNetRequest?.updateSessionRules) return;
+  const next = searchFrameTabs.filter((id) => id !== tabId);
+  next.push(tabId);
+  searchFrameTabs.splice(0, searchFrameTabs.length, ...next.slice(-20));
+  await chrome.declarativeNetRequest.updateSessionRules({
+    removeRuleIds: [SEARCH_FRAME_RULE],
+    addRules: [{
+      id: SEARCH_FRAME_RULE,
+      priority: 1,
+      action: {
+        type: 'modifyHeaders',
+        responseHeaders: [
+          { header: 'x-frame-options', operation: 'remove' },
+          { header: 'content-security-policy', operation: 'remove' },
+          { header: 'content-security-policy-report-only', operation: 'remove' },
+        ],
+      },
+      condition: { tabIds: searchFrameTabs.slice(), resourceTypes: ['sub_frame'] },
+    }],
+  });
+}
+
 chrome.runtime.onStartup.addListener(upgradeLibrary);
 chrome.runtime.onInstalled.addListener(async (details) => {
   upgradeLibrary();
@@ -51,27 +177,7 @@ chrome.runtime.onStartup.addListener(() => { createMenus(); updateOnlineRules();
 
 const viewerUrl = (file) => chrome.runtime.getURL('viewer/viewer.html') + (file ? '?file=' + encodeURIComponent(file) : '');
 
-chrome.contextMenus.onClicked.addListener(async (info, tab) => {
-  const text = (info.selectionText || '').trim();
-  switch (info.menuItemId) {
-    case 'ink-read': return speak(text);
-    case 'ink-stop': speakToken++; chrome.tts.stop(); return chrome.runtime.sendMessage({ target: 'offscreen-audio', type: 'stop' }).catch(() => {});
-    case 'ink-dict':
-    case 'ink-translate': {
-      const mode = info.menuItemId === 'ink-dict' ? 'dictionary' : 'translate';
-      try {
-        await chrome.tabs.sendMessage(tab.id, { type: 'ink:showCard', mode, text }, { frameId: info.frameId || 0 });
-      } catch {
-        // Page can't host the card (chrome:// pages, PDF plugin, store…) → open Google Translate.
-        const s = await getSettings();
-        chrome.tabs.create({ url: `https://translate.google.com/?sl=auto&tl=${s.targetLang}&text=${encodeURIComponent(text)}&op=translate` });
-      }
-      return;
-    }
-    case 'ink-open-link': return chrome.tabs.create({ url: viewerUrl(info.linkUrl) });
-    case 'ink-open-page': return openPageInPlace(tab, info.pageUrl);
-  }
-});
+createMenus();
 
 chrome.commands.onCommand.addListener((cmd) => {
   if (cmd === 'open-reader') chrome.tabs.create({ url: viewerUrl() });
@@ -81,8 +187,6 @@ chrome.commands.onCommand.addListener((cmd) => {
 // PDFs stay at their own address. Chrome's Chat button is hidden on chrome-extension
 // pages, and a redirect used to replace the PDF URL with the viewer. The reader is
 // drawn over the PDF instead (content/pdf-host.js). Other formats still open in a tab.
-const pdfUrl = (url) => /^https?:\/\/.+\.pdf(\?|#|$)/i.test(url || '') || /^file:\/\/.+\.pdf(\?|#|$)/i.test(url || '');
-const inPlaceFileUrl = (url) => pdfUrl(url) || canKeepLocalAddress(url);
 const localReaderFileUrl = (url) => /^file:\/\/.+\.(?:epub|mobi|prc|azw|fb2|fb2\.zip|fbz|cbz|cbr|cb7|md|markdown|mdown|mkd|mkdn)(\?|#|$)/i.test(url || '');
 const normPdf = (url) => {
   try {
@@ -174,17 +278,6 @@ async function openOriginalFileAddress(tabId, url, id) {
 chrome.tabs.onRemoved.addListener((tabId) => {
   void chrome.storage.session.remove(forceReaderKey(tabId)).catch(() => {});
 });
-
-async function openPageInPlace(tab, url) {
-  if (inPlaceFileUrl(url) && tab?.id && !url.startsWith('chrome-extension:')) {
-    try {
-      const { theme, pageTheme } = await getSettings();
-      await chrome.tabs.sendMessage(tab.id, { type: 'kodabra:showReader', theme: readerTheme(theme), pageTheme });
-      return;
-    } catch { /* this page has no reader host */ }
-  }
-  return chrome.tabs.update(tab.id, { url: viewerUrl(url) });
-}
 
 // Windows shell trampoline: always open Kodabra Reader on file:///.../KodabraReader/open.html
 // or the local loopback handoff URLs (http://127.0.0.1:<port>/kodabra-open/<token>/...).
@@ -437,6 +530,25 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         case 'ink:stop': chrome.tts.stop(); return reply({ ok: true });
         case 'ink:voices': return reply({ ok: true, data: await chrome.tts.getVoices() });
         case 'ink:settings': return reply({ ok: true, data: s });
+        case 'ink:search': {
+          const engine = activeEngine(s);
+          const url = searchUrl(engine, msg.text, { embed: false });
+          await Promise.all([
+            allowSearchFrame(sender.tab?.id),
+            allowPopupCookies(sender.tab?.id, url, sender.tab?.url || sender.url),
+          ]);
+          return reply({ ok: true, url, tabUrl: url });
+        }
+        case 'ink:popupCookies': {
+          await allowPopupCookies(sender.tab?.id, msg.url, sender.tab?.url || sender.url);
+          return reply({ ok: true });
+        }
+        case 'ink:openTab': {
+          const url = String(msg.url || '');
+          if (!/^https?:\/\//i.test(url)) return reply({ ok: false });
+          await chrome.tabs.create({ url });
+          return reply({ ok: true });
+        }
         case 'ink:openViewer': await chrome.tabs.create({ url: viewerUrl(msg.file) }); return reply({ ok: true });
         case 'kodabra:leavePdfHost': {
           const url = new URL(viewerUrl());

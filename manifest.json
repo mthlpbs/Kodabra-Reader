@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Kodabra Reader",
   "short_name": "Kodabra",
-  "version": "1.2612.15.2",
+  "version": "1.2612.16.1",
   "icons": {
     "16": "icons/icon16.png",
     "32": "icons/icon32.png",
@@ -24,7 +24,8 @@
     "offscreen",
     "nativeMessaging",
     "webNavigation",
-    "downloads"
+    "downloads",
+    "cookies"
   ],
   "host_permissions": ["<all_urls>"],
   "content_security_policy": { "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'" },
@@ -47,7 +48,7 @@
     },
     {
       "matches": ["<all_urls>"],
-      "js": ["shared/lookup-card.js", "content/content.js"],
+      "js": ["shared/lookup-card.js", "content/lens-pop.js", "content/web-search-pop.js", "content/content.js"],
       "run_at": "document_idle",
       "all_frames": false
     },
@@ -62,7 +63,7 @@
     },
     {
       "matches": ["<all_urls>"],
-      "js": ["content/shield.js"],
+      "js": ["content/shield.js", "content/popup-cookies.js"],
       "run_at": "document_start",
       "all_frames": true,
       "match_about_blank": true,

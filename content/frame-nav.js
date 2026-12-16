@@ -2,8 +2,10 @@
 // A cross-origin parent cannot touch iframe history itself.
 (() => {
   const parentOrigin = location.ancestorOrigins && location.ancestorOrigins[0];
-  if (!parentOrigin || parentOrigin.indexOf('chrome-extension://') !== 0) return;
+  const extensionParent = !!(parentOrigin && parentOrigin.indexOf('chrome-extension://') === 0);
+  if (!extensionParent && window.name !== 'kodabra-search') return;
   if (location.protocol === 'about:') return;
+  const replyOrigin = parentOrigin || '*';
 
   const nav = globalThis.navigation;
   const report = () => {
@@ -15,7 +17,7 @@
         forward = !!nav.canGoForward;
       }
     } catch { /* the buttons stay disabled */ }
-    parent.postMessage({ source: 'kodabra-frame', type: 'nav', back, forward }, parentOrigin);
+    parent.postMessage({ source: 'kodabra-frame', type: 'nav', back, forward }, replyOrigin);
   };
   const go = (dir) => {
     // history works after the click has crossed into this frame. navigation.back()
@@ -25,7 +27,8 @@
   };
 
   addEventListener('message', (e) => {
-    if (e.source !== parent || e.origin !== parentOrigin) return;
+    if (e.source !== parent) return;
+    if (parentOrigin && e.origin !== parentOrigin) return;
     const data = e.data;
     if (!data || data.source !== 'kodabra-sheet') return;
     if (data.type === 'back') go('back');
@@ -36,7 +39,7 @@
   nav?.addEventListener?.('currententrychange', report);
   addEventListener('pageshow', report);
   addEventListener('pagehide', () => {
-    parent.postMessage({ source: 'kodabra-frame', type: 'loading' }, parentOrigin);
+    parent.postMessage({ source: 'kodabra-frame', type: 'loading' }, replyOrigin);
   });
   report();
 })();

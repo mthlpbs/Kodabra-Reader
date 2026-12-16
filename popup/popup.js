@@ -5,7 +5,7 @@ import { cachedEleven, cleanKey, creditsLabel, getElevenKey, setElevenKey, listV
 import { listFolders, addFolderHandle, addFolderByPath, removeFolder, setFolderRootUrl, onFoldersChanged } from '../shared/folders.js';
 import { normalizeFolderRootUrl } from '../shared/folder-filter.js';
 
-const FIELDS = ['readingBreaks', 'breakMinutes', 'restSeconds', 'breathingGuide', 'targetLang', 'ttsRate', 'ttsVoice', 'elevenModel', 'autoOpenPdf', 'autoOpenOnline', 'syncThemeWithPage'];
+const FIELDS = ['readingBreaks', 'breakMinutes', 'restSeconds', 'breathingGuide', 'targetLang', 'ttsRate', 'ttsVoice', 'elevenModel', 'autoOpenPdf', 'autoOpenOnline', 'syncThemeWithPage', 'showSelectionToolbar'];
 
 async function save(patch) {
   return setSettings(patch);

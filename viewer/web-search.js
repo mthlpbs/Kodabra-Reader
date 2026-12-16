@@ -1,4 +1,4 @@
-// A floating search sheet. Each open uses the default size for that kind of search.
+// A floating search sheet. Google Lens reopens at the last size chosen in the reader or on a website.
 
 import { getSettings, setSettings } from '../shared/settings.js';
 import { activeEngine, searchUrl } from '../shared/search.js';
@@ -76,7 +76,41 @@ async function allowFrame() {
 const PANEL_W = 486;
 const deviceWidths = { desktop: 1280, tablet: 768, phone: 390 };
 const PANEL_H = 818;
+const LENS_KEY = 'lensPopupBox';
+const BALL_KEY = 'lensBallPos';
+const BALL = 36;
 let lensShot = null;
+let lensBox = null;
+let ballFrom = null;
+let ballPos = null;
+
+function validLensBox(b) {
+  if (!b) return null;
+  const box = { x: +b.x, y: +b.y, w: +b.w, h: +b.h };
+  if (![box.x, box.y, box.w, box.h].every(Number.isFinite)) return null;
+  if (box.w < 280 || box.h < 320) return null;
+  return box;
+}
+function validBallPos(b) {
+  if (!b || !Number.isFinite(+b.x) || !Number.isFinite(+b.y)) return null;
+  return { x: +b.x, y: +b.y };
+}
+const lensBoxReady = chrome.storage?.local.get([LENS_KEY, BALL_KEY]).then((v) => {
+  lensBox = validLensBox(v[LENS_KEY]);
+  ballPos = validBallPos(v[BALL_KEY]);
+}).catch(() => {});
+chrome.storage?.onChanged.addListener((changes, area) => {
+  if (area !== 'local') return;
+  const root = document.getElementById('websearch');
+  if (root?.classList.contains('ws-move')) return;
+  if (changes[LENS_KEY]) lensBox = validLensBox(changes[LENS_KEY].newValue);
+  if (changes[BALL_KEY]) ballPos = validBallPos(changes[BALL_KEY].newValue);
+});
+
+function saveLensBox() {
+  if (!lensBox) return;
+  chrome.storage?.local.set({ [LENS_KEY]: lensBox });
+}
 
 function headerBottom() {
   const bar = document.getElementById('topbar');
@@ -84,12 +118,106 @@ function headerBottom() {
   return bar ? bar.offsetTop + bar.offsetHeight : 0;
 }
 
+function ballPoint() {
+  if (ballPos) {
+    return {
+      x: clamp(ballPos.x, 8, innerWidth - BALL - 8),
+      y: clamp(ballPos.y, 8, innerHeight - BALL - 8),
+    };
+  }
+  // Keep the circle above the page controls in the bottom-right corner.
+  return {
+    x: Math.max(8, innerWidth - BALL - 16),
+    y: Math.max(8, innerHeight - BALL - 72),
+  };
+}
+
+function applyLensBox(root, box) {
+  const top = headerBottom() + 8;
+  const available = Math.max(1, innerHeight - top - 8);
+  const w = Math.round(clamp(box.w, 280, innerWidth - 16));
+  const h = Math.round(clamp(box.h, 320, available));
+  root.style.width = w + 'px';
+  root.style.height = h + 'px';
+  root.style.left = Math.round(clamp(box.x, 8, innerWidth - w - 8)) + 'px';
+  root.style.top = Math.round(clamp(box.y, top, innerHeight - h - 8)) + 'px';
+  root.style.borderRadius = '18px';
+}
+
+function setLensBall(root, on) {
+  const btn = root.querySelector('#ws-min');
+  if (!root || root.classList.contains('ws-ball') === on) return;
+  if (on) {
+    const r = root.getBoundingClientRect();
+    ballFrom = { x: r.left, y: r.top, w: r.width, h: r.height };
+    root.classList.add('ws-ball');
+    const p = ballPoint();
+    root.style.left = p.x + 'px';
+    root.style.top = p.y + 'px';
+    root.style.width = BALL + 'px';
+    root.style.height = BALL + 'px';
+    root.style.borderRadius = '999px';
+  } else {
+    root.classList.remove('ws-ball');
+    applyLensBox(root, ballFrom || lensBox || { x: 12, y: headerBottom() + 8, w: 720, h: 640 });
+    ballFrom = null;
+  }
+  if (btn) {
+    btn.title = on ? 'Restore Google Lens' : 'Minimize';
+    btn.setAttribute('aria-label', btn.title);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+}
+
+function dragBall(root, e) {
+  if (!root.classList.contains('ws-ball') || e.button !== 0 || !e.isPrimary) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const origin = root.getBoundingClientRect();
+  const startX = e.clientX;
+  const startY = e.clientY;
+  let moved = false;
+  const move = (ev) => {
+    if (ev.pointerId !== e.pointerId) return;
+    if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 4) return;
+    moved = true;
+    root.classList.add('ws-move');
+    const x = clamp(origin.left + ev.clientX - startX, 8, innerWidth - BALL - 8);
+    const y = clamp(origin.top + ev.clientY - startY, 8, innerHeight - BALL - 8);
+    root.style.left = x + 'px';
+    root.style.top = y + 'px';
+    ballPos = { x, y };
+  };
+  const stop = () => {
+    root.classList.remove('ws-move');
+    removeEventListener('pointermove', move);
+    removeEventListener('pointerup', stop);
+    if (moved) chrome.storage?.local.set({ [BALL_KEY]: ballPos });
+    else setLensBall(root, false);
+  };
+  addEventListener('pointermove', move);
+  addEventListener('pointerup', stop);
+}
+
 function place(root) {
+  if (root.classList.contains('ws-move')) return;
+  if (root.classList.contains('ws-ball')) {
+    const p = ballPoint();
+    root.style.left = p.x + 'px';
+    root.style.top = p.y + 'px';
+    root.style.width = BALL + 'px';
+    root.style.height = BALL + 'px';
+    return;
+  }
   const vw = innerWidth;
   const vh = innerHeight;
   const top = headerBottom() + 8;
   const available = Math.max(1, vh - top - 8);
   const lens = root.dataset.mode === 'lens';
+  if (lens && lensBox && (root.dataset.device || 'auto') === 'auto') {
+    applyLensBox(root, lensBox);
+    return;
+  }
   const deviceWidth = deviceWidths[root.dataset.device];
   const width = deviceWidth ? deviceWidth + 2 : customBox ? customBox.w * vw :
     Math.min(lens ? Math.max(720, vw * 0.89) : PANEL_W, vw - 24);
@@ -107,6 +235,11 @@ function place(root) {
 
 function remember(root) {
   const r = root.getBoundingClientRect();
+  if (root.dataset.mode === 'lens') {
+    if (root.classList.contains('ws-ball')) return;
+    lensBox = { x: r.left, y: r.top, w: r.width, h: r.height };
+    return;
+  }
   customBox = { x: r.left / innerWidth, y: r.top / innerHeight,
     w: r.width / innerWidth, h: r.height / innerHeight };
 }
@@ -198,6 +331,7 @@ function track(root, handle, direction) {
     const stop = () => {
       events.abort();
       root.classList.remove('ws-move');
+      if (root.dataset.mode === 'lens') saveLensBox();
     };
     handle.addEventListener('lostpointercapture', stop, options);
     handle.addEventListener('pointercancel', stop, options);
@@ -240,7 +374,7 @@ function setPin(root, on) {
 
 function frameFor(root) {
   const frame = root.querySelector('iframe');
-  frame.removeAttribute('name');
+  frame.name = 'kodabra-search';
   frame.removeAttribute('srcdoc');
   frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-downloads');
   return frame;
@@ -265,6 +399,7 @@ function panel() {
       <button type="button" class="ib" id="ws-device" aria-haspopup="menu" aria-expanded="false" aria-controls="ws-layouts"></button>
       <button type="button" class="ib" id="ws-pin" title="Pin to this tab" aria-label="Pin to this tab" aria-pressed="false">${icon('pin')}</button>
       <button type="button" class="ib" id="ws-max" title="Move to new tab" aria-label="Move to new tab">${icon('external')}</button>
+      <button type="button" class="ib" id="ws-min" title="Minimize" aria-label="Minimize" aria-pressed="false" hidden>${icon('minimize')}</button>
       <button type="button" class="ib" id="ws-exit" title="Close" aria-label="Close">${icon('x')}</button>
     </div>
     </div>
@@ -276,7 +411,8 @@ function panel() {
     </div>
     <div class="ws-viewport">
       <iframe class="ws-frame" title="Web search" referrerpolicy="strict-origin-when-cross-origin" sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-downloads"></iframe>
-    </div>`;
+    </div>
+    <button type="button" class="ws-ball-mark" aria-label="Restore Google Lens">${icon('lens')}</button>`;
   document.body.append(root);
   const frame = root.querySelector('iframe');
   root.querySelector('#ws-back').onclick = () => driveFrame('back');
@@ -288,6 +424,8 @@ function panel() {
     if (src && src !== 'about:blank') setPageLoading(false);
   });
   root.querySelector('#ws-pin').onclick = () => setPin(root, !pinned);
+  root.querySelector('#ws-min').onclick = () => setLensBall(root, !root.classList.contains('ws-ball'));
+  root.querySelector('.ws-ball-mark').addEventListener('pointerdown', (e) => dragBall(root, e));
   root.querySelector('#ws-exit').onclick = () => closeSearch();
   root.querySelector('#ws-max').onclick = () => {
     const url = root.dataset.tab;
@@ -315,10 +453,15 @@ function panel() {
 function show(mode, pageUrl) {
   const root = panel();
   root.closeLayouts();
+  root.classList.remove('ws-ball');
+  root.style.borderRadius = '';
+  ballFrom = null;
   setDevice(root, 'auto');
   root.dataset.mode = mode;
   root.dataset.tab = pageUrl;
   customBox = null;
+  const min = root.querySelector('#ws-min');
+  if (min) min.hidden = mode !== 'lens';
   if (mode !== 'lens') lensStatus(root, false);
   root.hidden = false;
   place(root);
@@ -399,6 +542,9 @@ export function closeSearch() {
   const root = document.getElementById('websearch');
   if (!root) return;
   root.closeLayouts();
+  root.classList.remove('ws-ball', 'ws-move');
+  root.style.borderRadius = '';
+  ballFrom = null;
   setPin(root, false);
   resetNav(root);
   setPageLoading(false);
@@ -415,7 +561,8 @@ export async function searchWeb(text) {
   const q = String(text || '').trim();
   if (!q) return;
   const engine = activeEngine(await getSettings());
-  return openWebPage(searchUrl(engine, q), searchUrl(engine, q, { embed: false }));
+  const page = searchUrl(engine, q, { embed: false });
+  return openWebPage(page, page);
 }
 
 /** Open an address in the same phone-sized sheet as Search the web. */
@@ -426,7 +573,13 @@ export async function openWebPage(url, tabUrl) {
   const menu = document.getElementById('ctx-menu');
   if (menu) menu.hidden = true;
   warmShield();
-  try { await Promise.all([allowFrame(), enablePageShield()]); } catch { /* the page still loads when framing or blocking is unavailable */ }
+  try {
+    await Promise.all([
+      allowFrame(),
+      enablePageShield(),
+      chrome.runtime.sendMessage({ type: 'ink:popupCookies', url: frameUrl }),
+    ]);
+  } catch { /* the page still loads when framing or blocking is unavailable */ }
   const tab = String(tabUrl || page);
   const tabPage = /^https?:\/\//i.test(tab) ? tab : frameUrl;
   const root = show('web', tabPage);
@@ -520,11 +673,14 @@ function lensForm(doc, shot) {
   setTimeout(() => form.submit(), 0);
 }
 
-function openLens(shot) {
+async function openLens(shot) {
+  const cookies = chrome.runtime.sendMessage({ type: 'ink:popupCookies', url: 'https://lens.google.com/' }).catch(() => {});
+  await lensBoxReady;
   lensShot = shot;
   const root = show('lens', '');
   lensStatus(root, true);
   const frame = root.querySelector('iframe');
+  frame.name = 'kodabra-search';
   frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-same-origin allow-downloads');
   const arrived = () => {
     frame.addEventListener('load', function onResult() {
@@ -553,8 +709,10 @@ function openLens(shot) {
       clearTimeout(timer);
       try {
         arrived();
-        lensForm(doc, shot);
-        resolve();
+        cookies.then(() => {
+          lensForm(doc, shot);
+          resolve();
+        }).catch(reject);
       } catch (err) {
         reject(err);
       }
@@ -667,5 +825,8 @@ addEventListener('keydown', (e) => {
   const root = document.getElementById('websearch');
   if (!root || root.hidden) return;
   e.preventDefault();
+  if (root.classList.contains('ws-ball')) { setLensBall(root, false); return; }
   closeSearch();
 });
+
+if (globalThis.InkLookup) globalThis.InkLookup.search = (text) => searchWeb(text);
