@@ -81,16 +81,34 @@ export async function initSettings(root, themeRoot) {
   let elevenVoices = [];
   let elevenModels = [];
 
+  // The voice prefix is also used by the reader's playback controls.
+  const useEleven = $('useEleven');
   function syncElevenVoiceSelect() {
-    const elVoice = $('elevenVoice');
-    if (!elVoice) return;
-    const cur = s.ttsVoice || '';
-    if (cur.startsWith('eleven:') && [...elVoice.options].some((o) => o.value === cur)) {
-      elVoice.value = cur;
-    } else {
-      elVoice.value = '';
-    }
+    const enabled = s.ttsVoice?.startsWith('eleven:') || false;
+    useEleven.checked = enabled;
+    $('ttsVoice').closest('.card-row').hidden = enabled;
+    $('ttsVoice').value = enabled ? s.lastSystemVoice || '' : s.ttsVoice || '';
+    const select = $('elevenVoice');
+    const preferred = enabled ? s.ttsVoice : s.lastElevenVoice;
+    select.value = [...select.options].some(o => o.value === preferred) ? preferred : '';
   }
+  async function changeProvider(enabled) {
+    const select = $('elevenVoice');
+    const voice = select.value || select.options[1]?.value;
+    if (enabled && (!voice || $('elevenControls').hidden)) {
+      useEleven.checked = false;
+      $('elevenState').textContent = 'Save your key and wait for ElevenLabs voices to load first.';
+      $('elevenKey').focus();
+      return;
+    }
+    const patch = enabled
+      ? { ttsVoice: voice, lastElevenVoice: voice, lastSystemVoice: s.ttsVoice?.startsWith('eleven:') ? s.lastSystemVoice || '' : s.ttsVoice || '' }
+      : { ttsVoice: s.lastSystemVoice || '', lastElevenVoice: s.ttsVoice };
+    Object.assign(s, patch);
+    syncElevenVoiceSelect();
+    await save(patch);
+  }
+  useEleven.onchange = () => changeProvider(useEleven.checked);
 
   function paintModels(models = elevenModels) {
     elevenModels = Array.isArray(models) ? models : [];
@@ -115,9 +133,7 @@ export async function initSettings(root, themeRoot) {
     const cur = s.ttsVoice ?? el.value ?? '';
     const sys = systemVoices.map((v) => `<option value="${esc(v.voiceName)}">${esc(v.voiceName)}${v.lang ? ' (' + esc(v.lang) + ')' : ''}</option>`).join('');
     const labOpts = elevenVoices.map((v) => `<option value="eleven:${esc(v.voice_id)}">${esc(voiceLabel(v))}</option>`).join('');
-    const lab = elevenVoices.length ? `<optgroup label="ElevenLabs">${labOpts}</optgroup>` : '';
-    el.innerHTML = `<option value="">System default</option>${sys}${lab}`;
-    if ([...el.options].some((o) => o.value === cur)) el.value = cur;
+    el.innerHTML = `<option value="">System default</option>${sys}`;
     if (elVoice) {
       elVoice.innerHTML = `<option value="">Choose ElevenLabs voice…</option>${labOpts}`;
       syncElevenVoiceSelect();
@@ -172,6 +188,7 @@ export async function initSettings(root, themeRoot) {
     const key = cleanKey($('elevenKey').value);
     await setElevenKey(key);
     if (!key) {
+      if (useEleven.checked) await changeProvider(false);
       $('elevenState').textContent = 'Key removed.';
       await loadElevenData('');
       return;
@@ -187,11 +204,7 @@ export async function initSettings(root, themeRoot) {
   $('elevenVoice')?.addEventListener('change', async () => {
     const val = $('elevenVoice').value;
     if (!val) return;
-    s.ttsVoice = val;
-    if ($('ttsVoice') && [...$('ttsVoice').options].some((o) => o.value === val)) {
-      $('ttsVoice').value = val;
-    }
-    await save({ ttsVoice: val });
+    await changeProvider(true);
   });
   let engines = enginesFrom(s);
   let engineId = activeEngine(s).id;
@@ -564,7 +577,7 @@ function initCompanionUI($) {
     setNote('Starting download…');
     try {
       await downloadCompanion();
-      setNote('Extract KodabraReader-Setup.zip, run KodabraReader-Setup.exe and select this browser. Then refresh the connection.');
+      setNote('Extract KodabraReader-Setup.zip, run the installer inside and select this browser. Then refresh the connection.');
     } catch (error) {
       setNote(error?.message || 'The download could not start.');
     } finally {

@@ -14,6 +14,8 @@ export const DEFAULTS = {
   ttsRate: 1,
   ttsPitch: 1,
   ttsVoice: '',
+  lastSystemVoice: '',
+  lastElevenVoice: '',
   elevenStability: 0.5,
   elevenSimilarity: 0.75,
   elevenModel: '',

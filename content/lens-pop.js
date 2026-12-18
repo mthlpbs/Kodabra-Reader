@@ -28,7 +28,7 @@
   .ib{width:22px;height:22px;border:0;border-radius:6px;background:transparent;color:inherit;display:grid;place-items:center;cursor:pointer}
   .ib:hover{background:rgba(127,127,127,.16)}
   .ib svg{width:13px;height:13px}
-  iframe{flex:1;min-height:0;width:100%;border:0;background:#0c0c0e}
+  iframe{flex:1;min-height:0;width:100%;border:0;color-scheme:light dark;background:Canvas}
   .grip{position:absolute;z-index:6;touch-action:none}
   .e,.w{top:16px;bottom:16px;width:8px;cursor:ew-resize}
   .n,.s{left:16px;right:16px;height:8px;cursor:ns-resize}

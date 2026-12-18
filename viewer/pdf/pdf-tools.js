@@ -1090,7 +1090,7 @@ export class PdfTools {
     }
     items.push(
       { icon: 'speak', label: 'Read aloud', run: () => TTS.speakText(text) },
-      { icon: 'book', label: 'Dictionary', run: () => window.InkLookup.show({ mode: 'dictionary', text, rect }) },
+      ...(window.InkLookup.singleWord(text) ? [{ icon: 'book', label: 'Dictionary', run: () => window.InkLookup.show({ mode: 'dictionary', text, rect }) }] : []),
       { icon: 'globe', label: 'Translate', run: () => window.InkLookup.show({ mode: 'translate', text, rect }) });
     if (target) {
       props.selectionBounds = target.rect;

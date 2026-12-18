@@ -625,7 +625,7 @@ export function selectionMenu(text, rect, extra = []) {
     ...extra,
     ...(extra.length ? ['-'] : []),
     { icon: 'speak', label: 'Read aloud', run: () => TTS.speakText(text) },
-    { icon: 'book', label: 'Dictionary', run: () => window.InkLookup.show({ mode: 'dictionary', text, rect }) },
+    ...(window.InkLookup.singleWord(text) ? [{ icon: 'book', label: 'Dictionary', run: () => window.InkLookup.show({ mode: 'dictionary', text, rect }) }] : []),
     { icon: 'globe', label: 'Translate', run: () => window.InkLookup.show({ mode: 'translate', text, rect }) },
     '-',
     { icon: 'copy', label: 'Copy', kbd: 'Ctrl+C', run: () => navigator.clipboard.writeText(text) },
@@ -1039,7 +1039,13 @@ export const TTS = {
     };
     u.onerror = (e) => {
       if (turn !== this.turn || e.error === 'interrupted' || e.error === 'canceled') return;
-      this.advanceAfter(turn, 200);
+      if (u.voice) {
+        u.voice = null;
+        speechSynthesis.speak(u);
+        return;
+      }
+      toast('Could not play system speech. Check the voice in Settings.', 'err', 5200);
+      this.stop();
     };
     if (speechSynthesis.paused) speechSynthesis.resume();
     speechSynthesis.speak(u);

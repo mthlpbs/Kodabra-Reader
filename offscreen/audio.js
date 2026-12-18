@@ -12,7 +12,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.type === 'stop') { stop(); sendResponse({ ok: true }); return; }
   if (msg.type !== 'play') return;
   stop();
-  const blob = new Blob([msg.audio], { type: 'audio/mpeg' });
+  const blob = new Blob([Uint8Array.from(atob(msg.audio), char => char.charCodeAt(0))], { type: 'audio/mpeg' });
   const url = URL.createObjectURL(blob);
   const audio = new Audio(url);
   current = audio;

@@ -442,6 +442,7 @@
   button:disabled{opacity:.48;cursor:not-allowed;transform:none}
 
   .status{min-height:1.2em;margin:0;color:var(--mut);font-size:12px;line-height:1.4}
+  .card-row.el-provider{margin-top:10px;padding:12px 0 4px;border-top:.5px solid var(--line)}
   .el-controls{margin-top:10px;padding-top:10px;border-top:.5px solid var(--line);display:flex;flex-direction:column;gap:8px}
   .el-row{display:flex;align-items:center;justify-content:space-between;gap:12px}
   .el-row .name{font-weight:500;font-size:12.5px}
@@ -671,7 +672,7 @@
             <label class="row-inline">
               <span class="copy">
                 <span class="name">Selection toolbar on websites</span>
-                <span class="desc">Show Read, Define, Translate and Search when you select text outside Kodabra. Highlight stays in the reader.</span>
+                <span class="desc">Show Read, Define, Translate, Search and Ask ChatGPT. Ask ChatGPT sends the selected text to ChatGPT.</span>
               </span>
               <span class="sw"><input type="checkbox" id="showSelectionToolbar"><em></em></span>
             </label>
@@ -773,7 +774,7 @@
             <span class="rate"><input type="range" id="ttsRate" min="0.5" max="2" step="0.1"><b id="ttsRateVal">1.0×</b></span>
           </label>
           <label class="card-row">
-            <span class="copy"><span class="name">Voice</span></span>
+            <span class="copy"><span class="name">System voice</span></span>
             <select id="ttsVoice"><option value="">System default</option></select>
           </label>
         </div>
@@ -796,6 +797,12 @@
             <label class="el-row"><span class="name">ElevenLabs voice</span><select id="elevenVoice"><option value="">Choose voice…</option></select></label>
             <label class="el-row"><span class="name">Model</span><select id="elevenModel"><option value="">Default (Flash v2.5)</option></select></label>
           </div>
+          <label class="card-row el-provider">
+            <span class="copy"><span class="name">Read aloud with ElevenLabs</span>
+              <span class="desc">Sends text from the reader and websites to ElevenLabs and uses credits.</span>
+            </span>
+            <span class="sw"><input type="checkbox" id="useEleven"><em></em></span>
+          </label>
           <details>
             <summary>How to create a key</summary>
             <ol class="steps">

@@ -76,10 +76,26 @@
   .err{color:#d93025}
   .sk{height:12px;border-radius:6px;background:linear-gradient(90deg,var(--soft),var(--line),var(--soft));background-size:200% 100%;animation:sh 1.1s infinite;margin:8px 0}
   @keyframes sh{to{background-position:-200% 0}}
-  .bubble{position:fixed;z-index:2147483646;display:flex;gap:2px;padding:4px;background:rgba(30,30,32,.82);-webkit-backdrop-filter:blur(30px) saturate(180%);backdrop-filter:blur(30px) saturate(180%);border-radius:11px;box-shadow:0 8px 24px rgba(0,0,0,.25),inset 0 0.5px 0 rgba(255,255,255,.15);animation:pop .12s ease-out}
-  .bubble button{border:0;background:transparent;color:#fff;height:30px;padding:0 9px;border-radius:7px;cursor:pointer;display:flex;align-items:center;gap:5px;font:600 12px system-ui}
-  .bubble button:hover{background:rgba(255,255,255,.14)}
-  .bubble svg{width:15px;height:15px}
+  .bubble{position:fixed;z-index:2147483646;display:flex;gap:2px;padding:4px;box-sizing:border-box;max-width:calc(100vw - 16px);
+    background:linear-gradient(rgba(255,255,255,.1),transparent),rgba(42,49,64,.84);
+    -webkit-backdrop-filter:blur(18px) saturate(160%);backdrop-filter:blur(18px) saturate(160%);
+    border:1px solid rgba(255,255,255,.42);border-radius:14px;
+    box-shadow:0 6px 20px rgba(0,0,0,.32),0 1px 4px rgba(0,0,0,.24),inset 0 1px rgba(255,255,255,.14);animation:pop .12s ease-out}
+  .bubble button{position:relative;border:0;background:transparent;color:#fff;height:34px;padding:0 9px;border-radius:9px;cursor:pointer;
+    display:flex;align-items:center;justify-content:center;gap:6px;font:600 12px system-ui}
+  .bubble button:hover,.bubble button:focus-visible{background:rgba(255,255,255,.2)}
+  .bubble button:focus-visible{outline:2px solid currentColor;outline-offset:-2px}
+  .bubble svg{width:18px;height:18px;flex:none}
+  .bubble.compact button{width:36px;padding:0}
+  .bubble.compact svg{width:20px;height:20px}
+  .compact button:is(:hover,:focus-visible)::after{content:attr(aria-label);position:absolute;bottom:calc(100% + 10px);
+    white-space:nowrap;pointer-events:none;padding:5px 9px;border-radius:7px;background:#202531;color:white;
+    border:1px solid rgba(255,255,255,.35);box-shadow:0 2px 8px rgba(0,0,0,.25)}
+  .compact.tips-below button::after{bottom:auto;top:calc(100% + 10px)}
+  .compact button:first-child::after{left:0}
+  .compact button:last-child::after{right:0}
+  @media (max-width:620px){.bubble:not(.compact) button{flex:1;flex-direction:column;height:56px;padding:0 2px;gap:2px;font-size:11px;min-width:0;overflow-wrap:anywhere}}
+  @media (prefers-reduced-motion:reduce){.bubble{animation:none}}
   @media (prefers-reduced-transparency:reduce),(forced-colors:active){
     .card,.bubble{backdrop-filter:none}
     .card{background:var(--pop-solid)}
@@ -91,10 +107,12 @@
     copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
     close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>',
     swap: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 3 4 4-4 4"/><path d="M20 7H4"/><path d="m8 21-4-4 4-4"/><path d="M4 17h16"/></svg>',
-    book: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V2H6.5A2.5 2.5 0 0 0 4 4.5v15z"/><path d="M20 17v5H6.5A2.5 2.5 0 0 1 4 19.5"/></svg>',
-    globe: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20"/></svg>',
+    read: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 18 7 5l5 13M4 13h6m5-5a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/></svg>',
+    dictionary: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6Q8 3 2 4v15q6-1 10 2 4-3 10-2V4q-6-1-10 2v15M5 9l4 1m-4 3 4 1m6-4 4-1m-4 5 4-1"/></svg>',
+    translate: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5h12M8 2v3m4 0Q10 13 3 17m2-9q2 4 6 6m1 7 5-12 5 12m-8-4h6"/></svg>',
+    chatgpt: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4H6a3 3 0 0 0-3 3v14l5-4h10a3 3 0 0 0 3-3v-2M17 2l1.4 3.6L22 7l-3.6 1.4L17 12l-1.4-3.6L12 7l3.6-1.4zM7 12h4"/></svg>',
     search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>',
-    highlight: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg>',
+    highlight: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 12 10-10 5 5-10 10zM8 13l-4 4v1h6l1-2M3 21h17"/></svg>',
   };
 
   let host, root, card, bubble, state = { mode: 'translate', text: '', tl: 'en' };
@@ -215,7 +233,7 @@
       <div class="hd">
         <div class="tabs">
           <button class="tab ${mode === 'translate' ? 'on' : ''}" data-m="translate">Translate</button>
-          <button class="tab ${mode === 'dictionary' ? 'on' : ''}" data-m="dictionary">Dictionary</button>
+          ${singleWord(text) ? '<button class="tab ' + (mode === 'dictionary' ? 'on' : '') + '" data-m="dictionary">Dictionary</button>' : ''}
         </div>
         <button class="ib" data-a="speak-src" title="Read aloud">${I.speak}</button>
         <button class="ib" data-a="close" title="Close (Esc)">${I.close}</button>
@@ -224,7 +242,7 @@
       <div class="ft"><span class="srcname"></span><span class="sp"></span><a class="more" target="_blank" rel="noopener"></a></div>`;
     card.querySelectorAll('.tab').forEach((b) => b.onclick = () => { state.mode = b.dataset.m; render(); });
     card.querySelector('[data-a=close]').onclick = hide;
-    card.querySelector('[data-a=speak-src]').onclick = () => send({ type: 'ink:speak', text });
+    card.querySelector('[data-a=speak-src]').onclick = () => runAction('ink:speak', text);
     mode === 'translate' ? doTranslate() : doDefine();
   }
 
@@ -286,8 +304,8 @@
           ${m.antonyms?.length ? `<div class="chips"><span class="lbl" style="margin-right:4px">Antonyms</span>${m.antonyms.map((s) => `<span class="chip${hasSi(s) ? ' si' : ''}" data-w="${esc(s)}">${esc(s)}</span>`).join('')}</div>` : ''}
         </div>`).join('')}`;
     res.querySelector('[data-a=say]').onclick = () => {
-      if (d.audio) new Audio(d.audio).play().catch(() => send({ type: 'ink:speak', text: d.word }));
-      else send({ type: 'ink:speak', text: d.word });
+      if (d.audio) new Audio(d.audio).play().catch(() => runAction('ink:speak', d.word));
+      else runAction('ink:speak', d.word);
     };
     res.querySelectorAll('.chip[data-w]').forEach((c) => c.onclick = () => { state.text = c.dataset.w; render(); });
     card.querySelector('.srcname').textContent = d.source;
@@ -310,31 +328,69 @@
     };
   }
 
-  // Small floating toolbar shown after a text selection in the reader.
-  function showBubble(text, rect, extra = []) {
+  const words = new Intl.Segmenter(undefined, { granularity: 'word' });
+  function singleWord(text) {
+    let count = 0;
+    for (const part of words.segment(text)) if (part.isWordLike && ++count > 1) return false;
+    return count === 1;
+  }
+
+  async function runAction(type, text) {
+    let res;
+    try {
+      if (type === 'ink:search' && window.InkLookup.search) return await window.InkLookup.search(text);
+      let frame;
+      if (type === 'ink:search' || type === 'ink:chatgpt') {
+        const page = await send({ type: 'ink:search', chat: type === 'ink:chatgpt', text });
+        if (!page.ok) throw Error(page.error);
+        frame = await window.KodabraSearch.open(page.url, page.url, type === 'ink:chatgpt');
+        if (type === 'ink:search') return;
+      }
+      const documentId = type === 'ink:chatgpt' ? await window.KodabraPanel.identifyChat(frame) : undefined;
+      res = await send({ type, text, documentId });
+    } catch (error) { res = { error: error.message }; }
+    if (res?.ok) return;
+    const notice = document.createElement('div');
+    notice.setAttribute('role', 'alert');
+    notice.style.cssText = 'position:fixed;bottom:20px;left:50%;transform:translateX(-50%);width:max-content;max-width:80vw;background:#202531;color:white;padding:10px 14px;border-radius:10px;font:14px system-ui';
+    notice.textContent = res?.error || 'Could not complete the selection action.';
+    root.appendChild(notice);
+    setTimeout(() => notice.remove(), 6000);
+  }
+
+  // Small floating toolbar shared by websites and the reader.
+  function showBubble(text, rect, extra = [], { iconsOnly = false } = {}) {
     ensureHost(); hideBubble();
-    bubble = document.createElement('div'); bubble.className = 'bubble';
+    bubble = document.createElement('div'); bubble.className = iconsOnly ? 'bubble compact' : 'bubble';
     const btns = [
-      ['speak', 'Read', () => window.InkLookup.read ? window.InkLookup.read(text) : send({ type: 'ink:speak', text })],
-      ['book', 'Define', () => show({ mode: 'dictionary', text, rect })],
-      ['globe', 'Translate', () => show({ mode: 'translate', text, rect })],
-      ['search', 'Search', () => {
-        if (window.InkLookup.search) window.InkLookup.search(text);
-        else send({ type: 'ink:search', text }).then((res) => { if (res?.url) window.KodabraSearch?.open(res.url, res.tabUrl); });
-      }],
+      ['read', 'Read', () => window.InkLookup.read ? window.InkLookup.read(text) : runAction('ink:speak', text)],
+      ['dictionary', 'Define', () => show({ mode: 'dictionary', text, rect })],
+      ['translate', 'Translate', () => show({ mode: 'translate', text, rect })],
+      ['search', 'Search', () => runAction('ink:search', text)],
+      ['chatgpt', 'Ask ChatGPT', () => runAction('ink:chatgpt', text)],
       ...extra,
     ];
     for (const [ic, label, fn] of btns) {
+      if (ic === 'dictionary' && !singleWord(text)) continue;
       const b = document.createElement('button');
-      b.innerHTML = (I[ic] || '') + label;
+      b.innerHTML = I[ic] || '';
+      b.querySelector('svg')?.setAttribute('aria-hidden', 'true');
+      if (iconsOnly && I[ic]) b.setAttribute('aria-label', ic === 'read' ? 'Read aloud' : label);
+      else b.append(label);
       b.onmousedown = (e) => e.preventDefault();
-      b.onclick = (e) => { e.stopPropagation(); hideBubble(); fn(); };
+      b.onclick = (e) => { if (!e.isTrusted) return; e.stopPropagation(); hideBubble(); fn(); };
       bubble.appendChild(b);
     }
     root.appendChild(bubble);
     const W = bubble.offsetWidth;
-    let x = rect.left + rect.width / 2 - W / 2, y = rect.top - 44;
-    if (y < 8) y = rect.bottom + 8;
+    const x = rect.left + rect.width / 2 - W / 2;
+    const H = bubble.offsetHeight;
+    const above = rect.top - H - 8;
+    const below = rect.bottom + 8;
+    // Leave space for the tooltip on the side away from the selection.
+    const preferBelow = above < 8 || (iconsOnly && above < 42 && below + H + 42 <= innerHeight);
+    const y = Math.max(8, Math.min(preferBelow ? below : above, innerHeight - H - 8));
+    bubble.classList.toggle('tips-below', y < 42 || (y === below && y + H + 42 <= innerHeight));
     bubble.style.left = Math.min(Math.max(8, x), innerWidth - W - 8) + 'px';
     bubble.style.top = y + 'px';
   }
@@ -350,5 +406,5 @@
     hide();
   }, true);
 
-  window.InkLookup = { show, hide, showBubble, hideBubble, LANGS, langName, send };
+  window.InkLookup = { singleWord, show, hide, showBubble, hideBubble, LANGS, langName, send };
 })();

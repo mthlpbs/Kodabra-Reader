@@ -67,7 +67,7 @@ async function refreshDesktop() {
         : 'Desktop Companion is connected.';
     } else {
       $('status').textContent = retryUntil
-        ? 'Waiting for setup. Extract KodabraReader-Setup.zip and run KodabraReader-Setup.exe.'
+        ? 'Waiting for setup. Extract KodabraReader-Setup.zip and run the installer inside.'
         : 'Run the installer and select this browser.';
     }
   } catch (error) {
@@ -127,7 +127,7 @@ if (windows) {
       await downloadCompanion();
       if (!connected) {
         retryUntil = Date.now() + 120000;
-        $('status').textContent = 'Extract KodabraReader-Setup.zip and run KodabraReader-Setup.exe. We’ll check automatically.';
+        $('status').textContent = 'Extract KodabraReader-Setup.zip and run the installer inside. We’ll check automatically.';
         scheduleCheck();
       }
     } catch {

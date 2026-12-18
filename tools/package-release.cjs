@@ -60,12 +60,16 @@ async function build() {
   const nested = await JSZip.loadAsync(installer, {checkCRC32:true});
   const binary = await nested.file('KodabraReader-Setup.exe').async('nodebuffer');
   if (!binary.equals(fs.readFileSync(setup + '.exe'))) throw Error('Rebuild companion ZIP first');
-  archive.file(setup + '.zip', installer, {createFolders:false, compression:'STORE'});
-  const zip = await archive.generateAsync({type:'nodebuffer', compression:'DEFLATE'});
   const base = 'KodabraReader-' + manifest.version;
+  const setupArchive = new JSZip();
+  setupArchive.file(base + '.exe', binary);
+  const setupZip = await setupArchive.generateAsync({type:'nodebuffer', compression:'DEFLATE'});
+  archive.file(setup + '.zip', setupZip, {createFolders:false, compression:'STORE'});
+  const zip = await archive.generateAsync({type:'nodebuffer', compression:'DEFLATE'});
+
   fs.mkdirSync('dist', {recursive:true});
   const sums = [];
-  for (const [name, bytes] of [[base+'.zip', zip], [base+'.crx', sign(zip)], ['KodabraReader-Setup.zip', installer]]) {
+  for (const [name, bytes] of [[base+'.zip', zip], [base+'.crx', sign(zip)], [base+'.exe', binary], ['KodabraReader-Setup.zip', setupZip]]) {
     fs.writeFileSync('dist/' + name, bytes);
     sums.push(hash(bytes).toString('hex') + '  ' + name);
   }

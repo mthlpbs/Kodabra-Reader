@@ -122,7 +122,7 @@ English OCR runs locally. **Google Lens** sends the selected image to Google for
 
 ## Web and audio
 
-- **Select text.** The floating toolbar reads it aloud, looks it up, translates it, or searches the web in the popup browser. Turn on **Selection toolbar on websites** to use it outside Kodabra. Highlight stays in the reader.
+- **Select text.** The floating toolbar reads it aloud, looks it up, translates it, searches the web, or sends the selection to ChatGPT when you click **Ask ChatGPT**. Search and ChatGPT each reuse their own built-in browser panel. Switching between them minimizes the previous panel and keeps the conversation or results available. Drag each site icon to reposition it. Define appears for single words only. Enable **Read aloud with ElevenLabs** in Settings after adding a key to use a cloud voice instead of system speech. Turn on **Selection toolbar on websites** to use it outside Kodabra. Highlight stays in the reader.
 - **Look something up without losing your place.** Choose a search engine or add your own. Open supported links in a resizable web popup with navigation, pinning, full screen and desktop, tablet or phone layouts. The popup filters ads inside framed pages. Some sites prevent embedding.
 - **Listen while reading.** Choose a voice, adjust speed and pitch, pause or resume, and follow the current passage with theme-aware highlighting. Optional ElevenLabs integration adds voice and model selection, stability, similarity and usage information.
 
@@ -137,7 +137,7 @@ Use full screen, hide controls while reading, display the clock or adjust zoom f
 The optional Desktop Companion connects File Explorer to your selected browser. It adds document thumbnails with format badges, protected PDF indicators, file associations and support for local images referenced by Markdown files.
 
 1. Open **Settings → Desktop** or the second step of the setup guide.
-2. Choose **Download setup**, extract `KodabraReader-Setup.zip` and run `KodabraReader-Setup.exe`.
+2. Choose **Download setup**, extract `KodabraReader-Setup.zip` and run the enclosed Kodabra Reader installer.
 3. Select your browser in the installer. Return to the guide to see the connection status. Use **Check again** if needed.
 
 You can also get the [standalone setup archive from Releases](https://github.com/mthlpbs/Kodabra-Reader/releases). Use **Settings → Desktop** to refresh, reinstall or uninstall the companion. Windows also lists it under **Installed apps**.

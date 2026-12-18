@@ -8,7 +8,29 @@
   const replyOrigin = parentOrigin || '*';
 
   const nav = globalThis.navigation;
+  let lastIcon = '';
+  function reportIcon() {
+    if (location.protocol !== 'https:' || document.readyState === 'loading') return;
+    const icon = [...document.querySelectorAll('link[rel~="icon" i]')]
+      .find(link => link.href.startsWith(location.origin + '/'))?.href || location.origin + '/favicon.ico';
+    if (lastIcon === icon) return;
+    lastIcon = icon;
+    // Some sites serve their icons only to same-origin documents.
+    const image = new Image();
+    image.onload = () => {
+      if (lastIcon !== icon) return;
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 48;
+      try {
+        canvas.getContext('2d').drawImage(image, 0, 0, 48, 48);
+        parent.postMessage({ source: 'kodabra-frame', type: 'icon', png: canvas.toDataURL() }, replyOrigin);
+      } catch { /* Redirects across origins can prevent canvas export. */ }
+    };
+    image.src = icon;
+  }
+  addEventListener('DOMContentLoaded', reportIcon, { once: true });
   const report = () => {
+    reportIcon();
     let back = false;
     let forward = false;
     try {
@@ -17,7 +39,8 @@
         forward = !!nav.canGoForward;
       }
     } catch { /* the buttons stay disabled */ }
-    parent.postMessage({ source: 'kodabra-frame', type: 'nav', back, forward }, replyOrigin);
+    const icon = document.querySelector('link[rel~="icon" i]')?.href;
+    parent.postMessage({ source: 'kodabra-frame', type: 'nav', back, forward, icon }, replyOrigin);
   };
   const go = (dir) => {
     // history works after the click has crossed into this frame. navigation.back()

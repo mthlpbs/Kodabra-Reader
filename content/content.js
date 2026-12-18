@@ -33,7 +33,7 @@
       const text = getSelection()?.toString().trim();
       const rect = selRect();
       if (!text || !rect) return;
-      window.InkLookup.showBubble(text, rect);
+      window.InkLookup.showBubble(text, rect, [], { iconsOnly: true });
     }, 0);
   }, true);
 

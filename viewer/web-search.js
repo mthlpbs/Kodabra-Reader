@@ -163,7 +163,7 @@ function setLensBall(root, on) {
     ballFrom = null;
   }
   if (btn) {
-    btn.title = on ? 'Restore Google Lens' : 'Minimize';
+    btn.title = on ? 'Restore browser' : 'Minimize';
     btn.setAttribute('aria-label', btn.title);
     btn.setAttribute('aria-pressed', on ? 'true' : 'false');
   }
@@ -410,7 +410,7 @@ function panel() {
         </button>`).join('')}
     </div>
     <div class="ws-viewport">
-      <iframe class="ws-frame" title="Web search" referrerpolicy="strict-origin-when-cross-origin" sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-downloads"></iframe>
+      <iframe class="ws-frame" name="kodabra-search" title="Web search" referrerpolicy="strict-origin-when-cross-origin" sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-downloads"></iframe>
     </div>
     <button type="button" class="ws-ball-mark" aria-label="Restore Google Lens">${icon('lens')}</button>`;
   document.body.append(root);
@@ -424,7 +424,16 @@ function panel() {
     if (src && src !== 'about:blank') setPageLoading(false);
   });
   root.querySelector('#ws-pin').onclick = () => setPin(root, !pinned);
-  root.querySelector('#ws-min').onclick = () => setLensBall(root, !root.classList.contains('ws-ball'));
+  const minimize = () => { root.hidden = true; root.quickBall.show(); };
+  root.quickBall = window.KodabraPanel.floatingButton(frame, () => {
+    root.hidden = false;
+    place(root);
+    fitDevice(root);
+  }, minimize);
+  root.querySelector('#ws-min').onclick = () => {
+    if (root.dataset.mode === 'lens') return setLensBall(root, true);
+    minimize();
+  };
   root.querySelector('.ws-ball-mark').addEventListener('pointerdown', (e) => dragBall(root, e));
   root.querySelector('#ws-exit').onclick = () => closeSearch();
   root.querySelector('#ws-max').onclick = () => {
@@ -453,6 +462,7 @@ function panel() {
 function show(mode, pageUrl) {
   const root = panel();
   root.closeLayouts();
+  root.quickBall.reset();
   root.classList.remove('ws-ball');
   root.style.borderRadius = '';
   ballFrom = null;
@@ -461,7 +471,11 @@ function show(mode, pageUrl) {
   root.dataset.tab = pageUrl;
   customBox = null;
   const min = root.querySelector('#ws-min');
-  if (min) min.hidden = mode !== 'lens';
+  min.hidden = false;
+  min.setAttribute('aria-pressed', 'false');
+  const restore = root.querySelector('.ws-ball-mark');
+  restore.setAttribute('aria-label', mode === 'lens' ? 'Restore Google Lens' : 'Restore browser');
+  restore.innerHTML = icon(mode === 'lens' ? 'lens' : 'search');
   if (mode !== 'lens') lensStatus(root, false);
   root.hidden = false;
   place(root);
@@ -490,58 +504,19 @@ function resetNav(root) {
   paintNav(root, false, false);
 }
 
-// The sheet cannot touch a cross-origin page directly. Run history in that
-// frame from the click, which still counts as the user's gesture.
-async function driveFrame(command) {
-  const root = document.getElementById('websearch');
-  const frame = root?.querySelector('iframe');
-  if (command === 'back' || command === 'forward' || command === 'reload') setPageLoading(true);
-  let ran = false;
-  try {
-    const tab = await chrome.tabs.getCurrent();
-    if (tab?.id && chrome.scripting?.executeScript) {
-      const results = await chrome.scripting.executeScript({
-        target: { tabId: tab.id, allFrames: true },
-        world: 'MAIN',
-        injectImmediately: true,
-        args: [command],
-        func: (command) => {
-          const origin = location.ancestorOrigins && location.ancestorOrigins[0];
-          if (!origin || origin.indexOf('chrome-extension://') !== 0) return null;
-          if (location.protocol === 'about:') return null;
-          try {
-            if (command === 'back') history.back();
-            else if (command === 'forward') history.forward();
-            else if (command === 'reload') location.reload();
-          } catch { /* this frame has nowhere to go */ }
-          let back = false;
-          let forward = false;
-          try {
-            if (navigation) {
-              back = !!navigation.canGoBack;
-              forward = !!navigation.canGoForward;
-            }
-          } catch { /* leave both dim */ }
-          return { back, forward };
-        },
-      });
-      const state = results?.map((item) => item.result).find((item) => item && typeof item.back === 'boolean');
-      if (state) {
-        ran = true;
-        if (root && command === 'query') paintNav(root, state.back, state.forward);
-        if (command === 'back' || command === 'forward') setTimeout(() => driveFrame('query'), 300);
-      }
-    }
-  } catch { /* the frame listener below is the fallback */ }
-  if (!ran) {
-    try { frame?.contentWindow?.postMessage({ source: 'kodabra-sheet', type: command }, '*'); } catch { /* the frame is gone */ }
-  }
+// Only navigate this sheet. The other panel may contain an active conversation.
+function driveFrame(command) {
+  const frame = document.querySelector('#websearch iframe');
+  if (command !== 'query') setPageLoading(true);
+  frame?.contentWindow?.postMessage({ source: 'kodabra-sheet', type: command }, '*');
+  if (command === 'back' || command === 'forward') setTimeout(() => driveFrame('query'), 300);
 }
 
 export function closeSearch() {
   const root = document.getElementById('websearch');
   if (!root) return;
   root.closeLayouts();
+  root.quickBall.reset();
   root.classList.remove('ws-ball', 'ws-move');
   root.style.borderRadius = '';
   ballFrom = null;
@@ -583,9 +558,12 @@ export async function openWebPage(url, tabUrl) {
   const tab = String(tabUrl || page);
   const tabPage = /^https?:\/\//i.test(tab) ? tab : frameUrl;
   const root = show('web', tabPage);
+  root.quickBall.activate();
   resetNav(root);
   setPageLoading(true);
-  frameFor(root).src = frameUrl;
+  const frame = frameFor(root);
+  frame.src = frameUrl;
+  return frame;
 }
 
 addEventListener('message', (e) => {
@@ -829,4 +807,6 @@ addEventListener('keydown', (e) => {
   closeSearch();
 });
 
-if (globalThis.InkLookup) globalThis.InkLookup.search = (text) => searchWeb(text);
+if (globalThis.InkLookup) {
+  globalThis.InkLookup.search = searchWeb;
+}

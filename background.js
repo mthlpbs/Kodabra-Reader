@@ -1,3 +1,4 @@
+import { askChatGPT } from './shared/selection-popup.js';
 import { openInkwellDb } from './shared/folders.js';
 import { watchFileAccess } from './shared/file-access-return.js';
 import { onlineRules, onlineRuleIds } from './shared/online-files.js';
@@ -20,8 +21,6 @@ function createMenus() {
 function upgradeLibrary() {
   openInkwellDb().then(db => db.close()).catch(error => console.warn('Library upgrade failed', error));
 }
-const SEARCH_FRAME_RULE = 2;
-const searchFrameTabs = [];
 const POPUP_TYPES = ['sub_frame', 'xmlhttprequest', 'script', 'image', 'stylesheet', 'font', 'media', 'object', 'ping', 'other', 'websocket'];
 const GOOGLE_URLS = [
   'https://www.google.com/',
@@ -137,25 +136,19 @@ async function allowPopupCookies(tabId, pageUrl, topUrl) {
   await Promise.all([...urls].map((url) => shareHost(url, site).catch(() => {})));
 }
 
-async function allowSearchFrame(tabId) {
-  if (!tabId || !chrome.declarativeNetRequest?.updateSessionRules) return;
-  const next = searchFrameTabs.filter((id) => id !== tabId);
-  next.push(tabId);
-  searchFrameTabs.splice(0, searchFrameTabs.length, ...next.slice(-20));
+// Restrict the website sheet rule to this tab and the chosen destination.
+const sheetRuleId = (tabId, chat = false) => 1000 + (tabId % 1000000000) * 2 + Number(chat);
+async function allowSearchFrame(tabId, url, chat) {
+  const id = sheetRuleId(tabId, chat);
   await chrome.declarativeNetRequest.updateSessionRules({
-    removeRuleIds: [SEARCH_FRAME_RULE],
+    removeRuleIds: [id],
     addRules: [{
-      id: SEARCH_FRAME_RULE,
-      priority: 1,
-      action: {
-        type: 'modifyHeaders',
-        responseHeaders: [
-          { header: 'x-frame-options', operation: 'remove' },
-          { header: 'content-security-policy', operation: 'remove' },
-          { header: 'content-security-policy-report-only', operation: 'remove' },
-        ],
-      },
-      condition: { tabIds: searchFrameTabs.slice(), resourceTypes: ['sub_frame'] },
+      id, priority: 1,
+      action: { type: 'modifyHeaders', responseHeaders: [
+        { header: 'x-frame-options', operation: 'remove' },
+        { header: 'content-security-policy', operation: 'remove' },
+      ] },
+      condition: { tabIds: [tabId], requestDomains: [new URL(url).hostname], resourceTypes: ['sub_frame'] },
     }],
   });
 }
@@ -276,6 +269,7 @@ async function openOriginalFileAddress(tabId, url, id) {
   }
 }
 chrome.tabs.onRemoved.addListener((tabId) => {
+  void chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [sheetRuleId(tabId), sheetRuleId(tabId, true)] }).catch(() => {});
   void chrome.storage.session.remove(forceReaderKey(tabId)).catch(() => {});
 });
 
@@ -380,36 +374,68 @@ async function dropNaturalVoices() {
   const s = await getSettings();
   if ((s.ttsVoice || '').startsWith('kokoro:')) await setSettings({ ttsVoice: '' });
 }
-async function speak(text, opts = {}) {
-  if (!text) return;
-  const token = ++speakToken;
-  const s = await getSettings();
+async function stopSpeech() {
+  ++speakToken;
   chrome.tts.stop();
-  const voice = opts.voice || s.ttsVoice || '';
-  if (voice.startsWith('eleven:')) return speakEleven(text, token, s, voice.slice(7));
-  const sentences = text.split(/(?<=[.!?。！？\n])\s+/).map((x) => x.trim()).filter(Boolean);
-  for (let i = 0; i < sentences.length; i++) {
-    if (token !== speakToken) return;
-    await new Promise((resolve) => {
-      const timer = setTimeout(resolve, 20000);
-      chrome.tts.speak(sentences[i].slice(0, 3000), {
-        rate: opts.rate || s.ttsRate,
-        voiceName: voice && !voice.startsWith('kokoro:') && !voice.startsWith('eleven:') ? voice : undefined,
-        lang: opts.lang || undefined,
-        onEvent(ev) {
-          if (ev.type === 'end' || ev.type === 'interrupted' || ev.type === 'cancelled' || ev.type === 'error') {
-            clearTimeout(timer);
-            resolve();
-          }
-        },
-      });
-    });
-    if (token !== speakToken) return;
-    const sentence = /[.!?。！？]["')\]]*$/.test(sentences[i]);
-    const topic = sentences[i].length < 90 && !sentence;
-    await new Promise((r) => setTimeout(r, topic ? 1000 : sentence ? 680 : 320));
+  if (await chrome.offscreen.hasDocument()) {
+    await chrome.runtime.sendMessage({ target: 'offscreen-audio', type: 'stop' }).catch(() => {});
   }
 }
+
+function speechParts(text, limit) {
+  return text.split(/(?<=[.!?。！？\n])\s+/u).flatMap(sentence => {
+    const parts = [];
+    let rest = sentence.trim();
+    while (rest.length > limit) {
+      const space = rest.lastIndexOf(' ', limit);
+      let end = space > limit / 2 ? space : limit;
+      if (/[\uD800-\uDBFF]/.test(rest[end - 1])) end--;
+      parts.push(rest.slice(0, end));
+      rest = rest.slice(end).trimStart();
+    }
+    if (rest) parts.push(rest);
+    return parts;
+  });
+}
+
+async function speak(text, opts = {}) {
+  if (!text) return;
+  const stopped = stopSpeech();
+  const token = speakToken;
+  await stopped;
+  const s = await getSettings();
+  if (token !== speakToken) return;
+  const voice = opts.voice || s.ttsVoice || '';
+  if (voice.startsWith('eleven:')) return speakEleven(text, token, s, voice.slice(7));
+  chrome.tts.resume();
+  const voices = await chrome.tts.getVoices();
+  const name = voices.find(v => v.voiceName === voice)?.voiceName;
+  for (const part of speechParts(text, 1000)) {
+    if (token !== speakToken) return;
+    const play = voiceName => new Promise((resolve, reject) => {
+      const options = {
+        rate: opts.rate || s.ttsRate || 1,
+        pitch: s.ttsPitch || 1,
+        onEvent(ev) {
+          if (ev.type === 'error') reject(Error(ev.errorMessage || 'System speech failed. Check your voice settings.'));
+          if (['end', 'interrupted', 'cancelled'].includes(ev.type)) resolve();
+        },
+      };
+      if (voiceName) options.voiceName = voiceName;
+      if (opts.lang) options.lang = opts.lang;
+      chrome.tts.speak(part, options, () => {
+        if (chrome.runtime.lastError) reject(Error(chrome.runtime.lastError.message));
+      });
+    });
+    try { await play(name); }
+    catch (error) {
+      if (token !== speakToken) return;
+      if (!name) throw error;
+      await play();
+    }
+  }
+}
+
 async function ensureOffscreen() {
   if (await chrome.offscreen.hasDocument()) return;
   await chrome.offscreen.createDocument({
@@ -420,7 +446,7 @@ async function ensureOffscreen() {
 }
 async function speakEleven(text, token, s, voiceId) {
   const key = await getElevenKey();
-  if (!key) return;
+  if (!key) throw Error('Add an ElevenLabs key or switch to a system voice in Settings.');
   let sub = await getSubscription(key).catch(() => null);
   if (resetDue(sub)) sub = await getSubscription(key).catch(() => sub);
   let model = { id: s.elevenModel || 'eleven_flash_v2_5', cost: 1, max: 2500 };
@@ -428,25 +454,24 @@ async function speakEleven(text, token, s, voiceId) {
     const models = await listSpeechModels(key).catch(() => []);
     model = models.find((m) => m.id === model.id) || models.find((m) => m.id === 'eleven_flash_v2_5') || models[0] || model;
   }
-  const sentences = text.split(/(?<=[.!?。！？\n])\s+/).map((x) => x.trim()).filter(Boolean);
-  await ensureOffscreen();
-  for (let i = 0; i < sentences.length; i++) {
+  for (const part of speechParts(text, Math.max(2, Math.min(5000, model.max || 2500)))) {
     if (token !== speakToken) return;
-    if (limitReason(sub, sentences[i], model.cost)) return;
-    let audio;
-    try {
-      const spoken = await synthesize(key, voiceId, sentences[i], {
-        speed: s.ttsRate || 1, stability: s.elevenStability ?? 0.5, similarity: s.elevenSimilarity ?? 0.75,
-        model: model.id, max: model.max,
-      });
-      audio = spoken.audio;
-      if (isFreePlan(sub)) sub.character_count = Number(sub.character_count || 0) + (spoken.cost == null ? creditCost(sentences[i], model.cost) : spoken.cost);
-    } catch { return; }
+    const reason = limitReason(sub, part, model.cost);
+    if (reason) throw Error(reason);
+    const spoken = await synthesize(key, voiceId, part, {
+      speed: s.ttsRate || 1, stability: s.elevenStability ?? 0.5, similarity: s.elevenSimilarity ?? 0.75,
+      model: model.id, max: model.max,
+    });
+    if (isFreePlan(sub)) sub.character_count = Number(sub.character_count || 0) + (spoken.cost ?? creditCost(part, model.cost));
     if (token !== speakToken) return;
-    await chrome.runtime.sendMessage({ target: 'offscreen-audio', type: 'play', audio });
+    await ensureOffscreen();
     if (token !== speakToken) return;
-    const sentence = /[.!?。！？]["')\]]*$/.test(sentences[i]);
-    await new Promise((r) => setTimeout(r, sentence ? 680 : 320));
+    // Chrome extension messages serialize as JSON, so encode the MP3 bytes first.
+    const bytes = new Uint8Array(spoken.audio);
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
+    const played = await chrome.runtime.sendMessage({ target: 'offscreen-audio', type: 'play', audio: btoa(binary) });
+    if (token === speakToken && !played?.ok) throw Error('Could not play ElevenLabs audio.');
   }
 }
 
@@ -527,17 +552,29 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         case 'ink:translate': return reply({ ok: true, data: await translate(msg.text, msg.tl || s.targetLang, msg.sl || 'auto') });
         case 'ink:define': return reply({ ok: true, data: await define(msg.text, msg.lang || s.targetLang) });
         case 'ink:speak': await speak(msg.text, msg); return reply({ ok: true });
-        case 'ink:stop': chrome.tts.stop(); return reply({ ok: true });
+        case 'ink:stop': await stopSpeech(); return reply({ ok: true });
         case 'ink:voices': return reply({ ok: true, data: await chrome.tts.getVoices() });
         case 'ink:settings': return reply({ ok: true, data: s });
+        case 'ink:chatIcon': {
+          const response = await fetch('https://chatgpt.com/unauth-mweb/images/favicon-48x48.png', { credentials: 'omit' });
+          if (!response.ok || !response.headers.get('content-type')?.startsWith('image/png')) return reply({});
+          const bytes = new Uint8Array(await response.arrayBuffer());
+          if (bytes.length > 32768) return reply({});
+          return reply({ icon: 'data:image/png;base64,' + btoa(String.fromCharCode(...bytes)) });
+        }
+        case 'ink:chatDocument': return reply({ documentId: sender.documentId });
+        case 'ink:chatgpt': {
+          if (!msg.text?.trim()) throw Error('Select some text first.');
+          await askChatGPT(sender.tab.id, sender.frameId ?? 0, msg.documentId, msg.text.trim());
+          return reply({ ok: true });
+        }
         case 'ink:search': {
-          const engine = activeEngine(s);
-          const url = searchUrl(engine, msg.text, { embed: false });
+          const url = msg.chat ? 'https://chatgpt.com/' : searchUrl(activeEngine(s), msg.text, { embed: false });
           await Promise.all([
-            allowSearchFrame(sender.tab?.id),
-            allowPopupCookies(sender.tab?.id, url, sender.tab?.url || sender.url),
+            allowSearchFrame(sender.tab.id, url, !!msg.chat),
+            allowPopupCookies(sender.tab.id, url, sender.tab.url || sender.url),
           ]);
-          return reply({ ok: true, url, tabUrl: url });
+          return reply({ ok: true, url });
         }
         case 'ink:popupCookies': {
           await allowPopupCookies(sender.tab?.id, msg.url, sender.tab?.url || sender.url);
