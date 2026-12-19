@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Kodabra Reader",
   "short_name": "Kodabra",
-  "version": "1.2612.18.7",
+  "version": "1.2612.19.1",
   "icons": {
     "16": "icons/icon16.png",
     "32": "icons/icon32.png",
@@ -24,8 +24,7 @@
     "offscreen",
     "nativeMessaging",
     "webNavigation",
-    "downloads",
-    "cookies"
+    "downloads"
   ],
   "host_permissions": ["<all_urls>"],
   "content_security_policy": { "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'" },
@@ -69,7 +68,7 @@
     },
     {
       "matches": ["<all_urls>"],
-      "js": ["content/panel-theme.js", "content/shield.js", "content/popup-cookies.js"],
+      "js": ["content/panel-theme.js", "content/shield.js"],
       "run_at": "document_start",
       "all_frames": true,
       "match_about_blank": true,

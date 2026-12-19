@@ -348,7 +348,10 @@ class PdfApp {
         const sel = getSelection(), t = sel.toString().trim();
         const host = sel.anchorNode?.nodeType === 1 ? sel.anchorNode : sel.anchorNode?.parentElement;
         if (!t || !sel.rangeCount || !host?.closest('.textLayer, .a-text.is-edit')) return;
-        window.InkLookup.showBubble(t, sel.getRangeAt(0).getBoundingClientRect(), this.minimalReader ? [] : [['highlight', 'Highlight', () => this.tools.markupFromSelection('highlight')]]);
+        const extra = this.minimalReader ? [] : [
+          ['highlight', 'Highlight', () => this.tools.markupFromSelection('highlight')],
+        ];
+        window.InkLookup.showBubble(t, sel.getRangeAt(0).getBoundingClientRect(), extra, { iconsOnly: true });
       }, 10);
     });
     this.scrollEl.addEventListener('click', (e) => {

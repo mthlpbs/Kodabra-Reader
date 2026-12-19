@@ -102,7 +102,7 @@
             </div>
           </div>
           <div class="layouts" id="layouts" role="menu" aria-label="Device layout" hidden>${devices}</div>
-          <div class="viewport"><iframe title="Web search" name="kodabra-search" referrerpolicy="strict-origin-when-cross-origin" sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-downloads"></iframe></div>
+          <div class="viewport"><iframe title="Web search" name="kodabra-search" credentialless referrerpolicy="strict-origin-when-cross-origin" sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-downloads"></iframe></div>
         </section>`;
       sheet = root.querySelector('.sheet');
       frame = root.querySelector('iframe');

@@ -81,7 +81,7 @@
           <button type="button" class="ib min" title="Minimize" aria-label="Minimize">${MINUS}</button>
           <button type="button" class="ib close" title="Close" aria-label="Close">${CLOSE}</button>
         </div>
-        <iframe title="Google Lens" name="kodabra-search" referrerpolicy="strict-origin-when-cross-origin" sandbox="allow-scripts allow-forms allow-same-origin allow-downloads"></iframe>
+        <iframe title="Google Lens" name="kodabra-search" credentialless referrerpolicy="strict-origin-when-cross-origin" sandbox="allow-scripts allow-forms allow-same-origin allow-downloads"></iframe>
         <div class="status" hidden>Opening Google Lens…</div>
         <button type="button" class="ball" aria-label="Restore Google Lens">${LENS}</button>
       </section>`;
@@ -308,15 +308,10 @@
       });
     }
   }
-  async function shareCookies() {
-    try { await chrome.runtime.sendMessage({ type: 'ink:popupCookies', url: 'https://lens.google.com/' }); }
-    catch { /* Lens still opens when cookie sharing is unavailable */ }
-  }
-  async function open(shot) {
+  function open(shot) {
     if (!shot?.blob) return;
     prepare();
     frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-same-origin allow-downloads');
-    await shareCookies();
     submit(shot);
   }
 

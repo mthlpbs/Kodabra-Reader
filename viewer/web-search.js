@@ -410,7 +410,7 @@ function panel() {
         </button>`).join('')}
     </div>
     <div class="ws-viewport">
-      <iframe class="ws-frame" name="kodabra-search" title="Web search" referrerpolicy="strict-origin-when-cross-origin" sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-downloads"></iframe>
+      <iframe class="ws-frame" name="kodabra-search" title="Web search" credentialless referrerpolicy="strict-origin-when-cross-origin" sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-downloads"></iframe>
     </div>
     <button type="button" class="ws-ball-mark" aria-label="Restore Google Lens">${icon('lens')}</button>`;
   document.body.append(root);
@@ -552,7 +552,6 @@ export async function openWebPage(url, tabUrl) {
     await Promise.all([
       allowFrame(),
       enablePageShield(),
-      chrome.runtime.sendMessage({ type: 'ink:popupCookies', url: frameUrl }),
     ]);
   } catch { /* the page still loads when framing or blocking is unavailable */ }
   const tab = String(tabUrl || page);
@@ -652,7 +651,6 @@ function lensForm(doc, shot) {
 }
 
 async function openLens(shot) {
-  const cookies = chrome.runtime.sendMessage({ type: 'ink:popupCookies', url: 'https://lens.google.com/' }).catch(() => {});
   await lensBoxReady;
   lensShot = shot;
   const root = show('lens', '');
@@ -687,10 +685,8 @@ async function openLens(shot) {
       clearTimeout(timer);
       try {
         arrived();
-        cookies.then(() => {
-          lensForm(doc, shot);
-          resolve();
-        }).catch(reject);
+        lensForm(doc, shot);
+        resolve();
       } catch (err) {
         reject(err);
       }

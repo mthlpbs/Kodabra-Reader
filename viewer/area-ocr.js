@@ -122,7 +122,7 @@ export async function recognizeArea(image, rect) {
   window.addEventListener('mouseup', e => {
     if (e.button !== 0) return;
     const args = selection();
-    if (args) window.InkLookup?.showBubble(...args);
+    if (args) window.InkLookup?.showBubble(...args, [], { iconsOnly: true });
   }, { signal });
   // The layer is aligned with a viewport snapshot. Retire it before the page moves.
   const capture = { signal, capture: true };

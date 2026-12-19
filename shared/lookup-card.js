@@ -76,21 +76,23 @@
   .err{color:#d93025}
   .sk{height:12px;border-radius:6px;background:linear-gradient(90deg,var(--soft),var(--line),var(--soft));background-size:200% 100%;animation:sh 1.1s infinite;margin:8px 0}
   @keyframes sh{to{background-position:-200% 0}}
-  .bubble{position:fixed;z-index:2147483646;display:flex;gap:2px;padding:4px;box-sizing:border-box;max-width:calc(100vw - 16px);
-    background:linear-gradient(rgba(255,255,255,.1),transparent),rgba(42,49,64,.84);
-    -webkit-backdrop-filter:blur(18px) saturate(160%);backdrop-filter:blur(18px) saturate(160%);
-    border:1px solid rgba(255,255,255,.42);border-radius:14px;
-    box-shadow:0 6px 20px rgba(0,0,0,.32),0 1px 4px rgba(0,0,0,.24),inset 0 1px rgba(255,255,255,.14);animation:pop .12s ease-out}
-  .bubble button{position:relative;border:0;background:transparent;color:#fff;height:34px;padding:0 9px;border-radius:9px;cursor:pointer;
-    display:flex;align-items:center;justify-content:center;gap:6px;font:600 12px system-ui}
-  .bubble button:hover,.bubble button:focus-visible{background:rgba(255,255,255,.2)}
+  .bubble{position:fixed;z-index:2147483646;display:flex;gap:1px;padding:4px;box-sizing:border-box;max-width:calc(100vw - 16px);
+    --surface:rgba(249,249,249,.76);--solid:#f9f9f9;--ink:#191919;--hover:rgba(0,0,0,.065);
+    background:var(--surface);color:var(--ink);border:0;border-radius:9px;
+    -webkit-backdrop-filter:blur(28px) saturate(145%);backdrop-filter:blur(28px) saturate(145%);
+    box-shadow:0 6px 18px rgba(0,0,0,.16),0 2px 5px rgba(0,0,0,.09);animation:pop .14s cubic-bezier(.2,.8,.2,1)}
+  .bubble.dark{--surface:rgba(52,52,52,.74);--solid:#323232;--ink:#fafafa;--hover:rgba(255,255,255,.1);
+    box-shadow:0 8px 24px rgba(0,0,0,.34),0 2px 6px rgba(0,0,0,.18)}
+  .bubble button{position:relative;border:0;background:transparent;color:inherit;height:32px;padding:0 9px;border-radius:5px;cursor:pointer;
+    display:flex;align-items:center;justify-content:center;gap:6px;font:500 12px "Segoe UI Variable Text","Segoe UI",system-ui}
+  .bubble button:hover,.bubble button:focus-visible{background:var(--hover)}
+  .bubble button:active{opacity:.72}
   .bubble button:focus-visible{outline:2px solid currentColor;outline-offset:-2px}
   .bubble svg{width:18px;height:18px;flex:none}
-  .bubble.compact button{width:36px;padding:0}
-  .bubble.compact svg{width:20px;height:20px}
+  .bubble.compact button{width:34px;padding:0}
   .compact button:is(:hover,:focus-visible)::after{content:attr(aria-label);position:absolute;bottom:calc(100% + 10px);
-    white-space:nowrap;pointer-events:none;padding:5px 9px;border-radius:7px;background:#202531;color:white;
-    border:1px solid rgba(255,255,255,.35);box-shadow:0 2px 8px rgba(0,0,0,.25)}
+    white-space:nowrap;pointer-events:none;padding:5px 9px;border-radius:5px;background:var(--solid);color:var(--ink);
+    box-shadow:0 3px 10px rgba(0,0,0,.2)}
   .compact.tips-below button::after{bottom:auto;top:calc(100% + 10px)}
   .compact button:first-child::after{left:0}
   .compact button:last-child::after{right:0}
@@ -99,7 +101,7 @@
   @media (prefers-reduced-transparency:reduce),(forced-colors:active){
     .card,.bubble{backdrop-filter:none}
     .card{background:var(--pop-solid)}
-    .bubble{background:#1e1e20}
+    .bubble{background:var(--solid)}
   }
   `;
   const I = {
@@ -110,7 +112,7 @@
     read: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 18 7 5l5 13M4 13h6m5-5a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/></svg>',
     dictionary: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6Q8 3 2 4v15q6-1 10 2 4-3 10-2V4q-6-1-10 2v15M5 9l4 1m-4 3 4 1m6-4 4-1m-4 5 4-1"/></svg>',
     translate: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5h12M8 2v3m4 0Q10 13 3 17m2-9q2 4 6 6m1 7 5-12 5 12m-8-4h6"/></svg>',
-    chatgpt: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4H6a3 3 0 0 0-3 3v14l5-4h10a3 3 0 0 0 3-3v-2M17 2l1.4 3.6L22 7l-3.6 1.4L17 12l-1.4-3.6L12 7l3.6-1.4zM7 12h4"/></svg>',
+    chatgpt: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2C11.6 7 13 8.4 18 10C13 11.6 11.6 13 10 18C8.4 13 7 11.6 2 10C7 8.4 8.4 7 10 2Z"/><path d="M18.5 15Q19.3 17.7 22 18.5Q19.3 19.3 18.5 22Q17.7 19.3 15 18.5Q17.7 17.7 18.5 15Z"/></svg>',
     search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>',
     highlight: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 12 10-10 5 5-10 10zM8 13l-4 4v1h6l1-2M3 21h17"/></svg>',
   };
@@ -358,10 +360,24 @@
     setTimeout(() => notice.remove(), 6000);
   }
 
+  // A site can use its own theme independently of the browser preference.
+  function selectionIsDark() {
+    if (window.InkLookup.read) return isDark();
+    const node = getSelection()?.anchorNode;
+    let el = node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
+    for (; el; el = el.parentElement) {
+      const color = getComputedStyle(el).backgroundColor;
+      const rgb = color.match(/^rgb\((\d+), (\d+), (\d+)\)$/);
+      if (rgb) return .213 * rgb[1] + .715 * rgb[2] + .072 * rgb[3] < 128;
+    }
+    return isDark();
+  }
+
   // Small floating toolbar shared by websites and the reader.
   function showBubble(text, rect, extra = [], { iconsOnly = false } = {}) {
     ensureHost(); hideBubble();
     bubble = document.createElement('div'); bubble.className = iconsOnly ? 'bubble compact' : 'bubble';
+    bubble.classList.toggle('dark', selectionIsDark());
     const btns = [
       ['read', 'Read', () => window.InkLookup.read ? window.InkLookup.read(text) : runAction('ink:speak', text)],
       ['dictionary', 'Define', () => show({ mode: 'dictionary', text, rect })],

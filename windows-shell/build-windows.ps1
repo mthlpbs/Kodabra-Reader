@@ -406,6 +406,8 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 [System.IO.Compression.ZipFile]::CreateFromDirectory($stageDir, $payloadZip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
 
 $setupRc = Join-Path $buildDir "kodabra_setup.rc"
+$setupVersion = (Get-Content -Raw (Join-Path $repoRoot 'manifest.json') | ConvertFrom-Json).version
+$setupVersionNumbers = $setupVersion.Replace('.', ',')
 $setupRcContent = @"
 #include <winver.h>
 1 ICON "icons\\kodabra.ico"
@@ -414,8 +416,8 @@ $setupRcContent = @"
 103 RCDATA "icon128.png"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,0,0,0
- PRODUCTVERSION 1,0,0,0
+ FILEVERSION $setupVersionNumbers
+ PRODUCTVERSION $setupVersionNumbers
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -428,11 +430,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "MHL Labs"
             VALUE "FileDescription", "Kodabra Reader Setup"
-            VALUE "FileVersion", "1.0.0.0"
-            VALUE "InternalName", "KodabraReader-Setup.exe"
-            VALUE "OriginalFilename", "KodabraReader-Setup.exe"
+            VALUE "FileVersion", "$setupVersion"
+            VALUE "InternalName", "KodabraReader-$setupVersion.exe"
+            VALUE "OriginalFilename", "KodabraReader-$setupVersion.exe"
             VALUE "ProductName", "Kodabra Reader"
-            VALUE "ProductVersion", "1.0.0.0"
+            VALUE "ProductVersion", "$setupVersion"
         END
     END
     BLOCK "VarFileInfo"

@@ -21,120 +21,6 @@ function createMenus() {
 function upgradeLibrary() {
   openInkwellDb().then(db => db.close()).catch(error => console.warn('Library upgrade failed', error));
 }
-const POPUP_TYPES = ['sub_frame', 'xmlhttprequest', 'script', 'image', 'stylesheet', 'font', 'media', 'object', 'ping', 'other', 'websocket'];
-const GOOGLE_URLS = [
-  'https://www.google.com/',
-  'https://accounts.google.com/',
-  'https://myaccount.google.com/',
-  'https://lens.google.com/',
-  'https://ogs.google.com/',
-  'https://consent.google.com/',
-];
-const popupCookieTabs = new Set();
-const popupCookieIds = new Map();
-let nextPopupCookieId = 200;
-// Drop rules from older builds. Those rules removed the Cookie header, so the
-// popup stayed signed out even after the real cookies were copied.
-const staleCookieRules = Array.from({ length: 480 }, (_, index) => 200 + index);
-const cookieRulesReady = chrome.declarativeNetRequest?.updateSessionRules({ removeRuleIds: staleCookieRules }).catch(() => {}) || Promise.resolve();
-
-function cookiePair(cookie) {
-  if (!cookie?.name || /[\s;,\r\n]/.test(cookie.name) || /[\r\n]/.test(cookie.value || '')) return '';
-  return cookie.name + '=' + cookie.value;
-}
-function authFirst(name) {
-  return /^(SID|HSID|SSID|APISID|SAPISID|SIDCC|LOGIN_INFO|ACCOUNT_CHOOSER|OSID|LSID)$/i.test(name)
-    || name.startsWith('__Secure-') || name.startsWith('__Host-') ? 0 : 1;
-}
-function buildCookieHeader(list) {
-  const pairs = list.map(cookiePair).filter(Boolean)
-    .sort((a, b) => authFirst(a.slice(0, a.indexOf('='))) - authFirst(b.slice(0, b.indexOf('='))));
-  const kept = [];
-  let size = 0;
-  for (const pair of pairs) {
-    if (size + pair.length + 2 > 7000) continue;
-    kept.push(pair);
-    size += pair.length + 2;
-  }
-  return kept.join('; ');
-}
-function topLevelSite(url) {
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol === 'chrome-extension:') return parsed.origin;
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
-    const labels = parsed.hostname.split('.').filter(Boolean);
-    const host = labels.length <= 2 ? parsed.hostname : labels.slice(-2).join('.');
-    return parsed.protocol + '//' + host;
-  } catch {
-    return '';
-  }
-}
-async function writeCookieRule(id, header, host) {
-  const condition = { tabIds: [...popupCookieTabs], requestDomains: [host], resourceTypes: POPUP_TYPES };
-  const write = (requestHeaders) => chrome.declarativeNetRequest.updateSessionRules({
-    removeRuleIds: [id],
-    addRules: [{ id, priority: 100, action: { type: 'modifyHeaders', requestHeaders }, condition }],
-  });
-  try {
-    await write([{ header: 'cookie', operation: 'set', value: header }]);
-  } catch {
-    await write([{ header: 'cookie', operation: 'append', value: header }]);
-  }
-}
-async function mirrorCookie(cookie, pageUrl, site) {
-  if (!site || !cookiePair(cookie)) return;
-  const details = {
-    url: new URL(cookie.path || '/', pageUrl).href,
-    name: cookie.name,
-    value: cookie.value,
-    path: cookie.path || '/',
-    secure: true,
-    httpOnly: !!cookie.httpOnly,
-    sameSite: 'no_restriction',
-  };
-  if (!cookie.hostOnly && cookie.domain) {
-    details.domain = cookie.domain.startsWith('.') ? cookie.domain : '.' + cookie.domain;
-  }
-  if (!cookie.session && cookie.expirationDate) details.expirationDate = cookie.expirationDate;
-  const keys = [
-    { topLevelSite: site, hasCrossSiteAncestor: true },
-    { topLevelSite: site },
-  ];
-  for (const partitionKey of keys) {
-    try { await chrome.cookies.set({ ...details, partitionKey }); } catch { /* this partition shape is not accepted here */ }
-  }
-}
-async function shareHost(pageUrl, site) {
-  let host = '';
-  try { host = new URL(pageUrl).hostname.toLowerCase(); } catch { return; }
-  if (!host || !chrome.cookies?.getAll) return;
-  const list = await chrome.cookies.getAll({ url: pageUrl });
-  const header = buildCookieHeader(list);
-  if (header) {
-    let id = popupCookieIds.get(host);
-    if (!id) {
-      id = nextPopupCookieId++;
-      popupCookieIds.set(host, id);
-    }
-    await writeCookieRule(id, header, host);
-  }
-  if (site) await Promise.all(list.map((cookie) => mirrorCookie(cookie, pageUrl, site)));
-}
-async function allowPopupCookies(tabId, pageUrl, topUrl) {
-  if (!tabId || !pageUrl) return;
-  await cookieRulesReady;
-  popupCookieTabs.add(tabId);
-  const site = topLevelSite(topUrl || '');
-  const urls = new Set([pageUrl]);
-  try {
-    const host = new URL(pageUrl).hostname.toLowerCase();
-    if (host === 'google.com' || host.endsWith('.google.com')) {
-      for (const extra of GOOGLE_URLS) urls.add(extra);
-    }
-  } catch { /* the address itself is still shared below */ }
-  await Promise.all([...urls].map((url) => shareHost(url, site).catch(() => {})));
-}
 
 // Restrict the website sheet rule to this tab and the chosen destination.
 const sheetRuleId = (tabId, chat = false) => 1000 + (tabId % 1000000000) * 2 + Number(chat);
@@ -570,15 +456,8 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         }
         case 'ink:search': {
           const url = msg.chat ? 'https://chatgpt.com/' : searchUrl(activeEngine(s), msg.text, { embed: false });
-          await Promise.all([
-            allowSearchFrame(sender.tab.id, url, !!msg.chat),
-            allowPopupCookies(sender.tab.id, url, sender.tab.url || sender.url),
-          ]);
+          await allowSearchFrame(sender.tab.id, url, !!msg.chat);
           return reply({ ok: true, url });
-        }
-        case 'ink:popupCookies': {
-          await allowPopupCookies(sender.tab?.id, msg.url, sender.tab?.url || sender.url);
-          return reply({ ok: true });
         }
         case 'ink:openTab': {
           const url = String(msg.url || '');
