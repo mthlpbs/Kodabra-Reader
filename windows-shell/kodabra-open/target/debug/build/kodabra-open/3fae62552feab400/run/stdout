@@ -1,2 +1,0 @@
-cargo:rerun-if-changed=app.res
-cargo:rustc-link-arg-bins=E:\Projects\Personal\Kodabra Reader\windows-shell\kodabra-open\app.res

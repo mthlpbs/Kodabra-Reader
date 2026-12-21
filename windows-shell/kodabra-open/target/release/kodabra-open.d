@@ -1,1 +1,0 @@
-E:\Projects\Personal\Kodabra\ Reader\windows-shell\kodabra-open\target\release\kodabra-open.exe: E:\Projects\Personal\Kodabra\ Reader\windows-shell\kodabra-open\src\../../../viewer/loading-scene.css E:\Projects\Personal\Kodabra\ Reader\windows-shell\kodabra-open\src\clipboard.rs E:\Projects\Personal\Kodabra\ Reader\windows-shell\kodabra-open\src\main.rs

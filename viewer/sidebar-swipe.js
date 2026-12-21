@@ -27,30 +27,34 @@ export function createSidebarSwipe() {
 }
 
 export function installSidebarSwipe(sidebar) {
+  installTabSwipe(sidebar, '.sb-tabs', '.sb-tab:enabled', '.sb-body');
+}
+
+export function installTabSwipe(container, barSelector, tabSelector, bodySelector) {
   let swipe, tabBar, animation;
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-  sidebar.addEventListener('wheel', event => {
+  container.addEventListener('wheel', event => {
     if (event.ctrlKey || event.metaKey || event.defaultPrevented) return;
     const dx = event.deltaX || (event.shiftKey ? event.deltaY : 0);
     if (!dx || (!event.shiftKey && Math.abs(dx) <= Math.abs(event.deltaY))) return;
-    const bar = sidebar.querySelector('.sb-tabs');
+    const bar = container.querySelector(barSelector);
     if (!bar) return;
     if (bar !== tabBar) {
       tabBar = bar;
       swipe = createSidebarSwipe();
     }
     if (event.cancelable) event.preventDefault();
-    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? sidebar.clientWidth : 1;
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? container.clientWidth : 1;
     const direction = swipe(dx * unit, event.timeStamp);
     if (!direction) return;
-    const tabs = [...bar.querySelectorAll('.sb-tab:enabled')].filter(b => b.getClientRects().length);
+    const tabs = [...bar.querySelectorAll(tabSelector)].filter(b => b.getClientRects().length);
     const index = tabs.findIndex(b => b.classList.contains('on'));
     const next = tabs[index + direction];
     if (index < 0 || !next) return;
     animation?.cancel();
     next.click();
     // Ebook tabs swap entire panels, so animate the newly mounted body.
-    const body = sidebar.querySelector('.sb-body');
+    const body = container.querySelector(bodySelector);
     if (!body || reduced.matches) return;
     animation = body.animate([
       { transform: `translateX(${direction * 28}px)`, opacity: .55 },

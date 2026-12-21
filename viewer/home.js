@@ -1654,8 +1654,263 @@ export function initHome(actions) {
     event.preventDefault();
   }, true);
 
-  $('#rail-merge-pdf').onclick = () => showPdfAction(null, 'merge');
-  $('#rail-split-pdf').onclick = () => showPdfAction(null, 'split');
+  function initToolsMenu() {
+    const trigger = $('#rail-tools');
+    const menu = $('#rail-tools-menu');
+    const group = menu?.querySelector('[focusgroup~="menu"]');
+    if (!trigger || !menu || !group) return;
+
+    const canHover = matchMedia('(hover: hover)');
+    const supportsAnchor = typeof CSS !== 'undefined' && CSS.supports?.('position-area: block-end');
+    const supportsToggleSource = typeof ToggleEvent !== 'undefined' && 'source' in ToggleEvent.prototype;
+    const supportsInvoker = 'commandForElement' in HTMLButtonElement.prototype;
+    const supportsFocusGroup = 'focusGroup' in HTMLElement.prototype;
+    const items = () => [...group.querySelectorAll('button:not(:disabled)')];
+    const isOpen = () => menu.matches?.(':popover-open') ?? false;
+
+    let enterOnOpen = false;
+    let openedByHover = false;
+    let closeTimer = 0;
+    let bridgeStop = null;
+    let pointerTrigger = false;
+
+    const cancelClose = () => {
+      clearTimeout(closeTimer);
+      closeTimer = 0;
+    };
+
+    const stopBridge = () => {
+      if (bridgeStop) {
+        bridgeStop();
+        bridgeStop = null;
+      }
+    };
+
+    const showMenuPop = (byHover = false) => {
+      cancelClose();
+      if (isOpen()) return;
+      openedByHover = byHover;
+      try {
+        menu.showPopover({ source: trigger });
+      } catch {
+        menu.showPopover();
+      }
+    };
+
+    const hideMenuPop = (restoreFocus = false) => {
+      cancelClose();
+      stopBridge();
+      openedByHover = false;
+      enterOnOpen = false;
+      if (restoreFocus) trigger.focus({ preventScroll: true });
+      if (isOpen()) {
+        try { menu.hidePopover(); } catch { /* already closed */ }
+      }
+    };
+
+    const scheduleClose = (delay = 180) => {
+      cancelClose();
+      closeTimer = setTimeout(() => {
+        if (!trigger.matches(':hover') && !menu.matches(':hover')) {
+          hideMenuPop(false);
+        }
+      }, delay);
+    };
+
+    const positionFallback = () => {
+      if (supportsAnchor && supportsToggleSource) return;
+      if (supportsAnchor && !supportsToggleSource) return;
+      const r = trigger.getBoundingClientRect();
+      const mw = menu.offsetWidth || 268;
+      const mh = menu.offsetHeight || 280;
+      const margin = 8;
+      const mobile = innerWidth <= 760;
+      let left, top;
+      if (mobile) {
+        left = Math.min(Math.max(margin, r.left), Math.max(margin, innerWidth - mw - margin));
+        top = r.bottom + 6;
+        if (top + mh > innerHeight - margin) top = Math.max(margin, r.top - mh - 6);
+      } else {
+        left = r.right + 8;
+        if (left + mw > innerWidth - margin) left = Math.max(margin, r.left - mw - 8);
+        top = Math.min(Math.max(margin, r.bottom - mh), Math.max(margin, innerHeight - mh - margin));
+      }
+      menu.style.left = Math.round(left) + 'px';
+      menu.style.top = Math.round(top) + 'px';
+    };
+
+    const startBridge = (event) => {
+      if (!canHover.matches || !isOpen()) return;
+      stopBridge();
+      const rect = menu.getBoundingClientRect();
+      const left = event.clientX < rect.left;
+      if (!left && event.clientX <= rect.right) return;
+      menu.style.setProperty('--pointer-x', (event.clientX - rect.left) + 'px');
+      menu.style.setProperty('--pointer-y', (event.clientY - rect.top) + 'px');
+      menu.dataset.bridge = '';
+      let timer = 0;
+      let lastX = event.clientX;
+      const stop = () => {
+        clearTimeout(timer);
+        menu.removeEventListener('pointermove', extend);
+        menu.removeAttribute('data-bridge');
+        if (bridgeStop === stop) bridgeStop = null;
+      };
+      const extend = ({ target, clientX }) => {
+        if (target !== menu || (left ? clientX < lastX : clientX > lastX)) {
+          stop();
+          return;
+        }
+        lastX = clientX;
+        clearTimeout(timer);
+        timer = setTimeout(stop, 300);
+      };
+      timer = setTimeout(stop, 300);
+      menu.addEventListener('pointermove', extend);
+      menu.addEventListener('toggle', stop, { once: true });
+      bridgeStop = stop;
+    };
+
+    if (!supportsFocusGroup) {
+      group.setAttribute('role', 'menu');
+      for (const item of items()) item.setAttribute('role', 'menuitem');
+      group.addEventListener('keydown', (event) => {
+        if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+        const list = items();
+        const current = list.indexOf(document.activeElement);
+        if (current < 0 || !list.length) return;
+        const next = event.key === 'Home' ? 0
+          : event.key === 'End' ? list.length - 1
+          : (current + (event.key === 'ArrowUp' ? -1 : 1) + list.length) % list.length;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        list[next].focus({ preventScroll: true });
+      }, true);
+    }
+
+    if (!supportsInvoker) {
+      trigger.addEventListener('click', (event) => {
+        event.preventDefault();
+        if (isOpen() && !openedByHover) {
+          hideMenuPop(false);
+        } else if (isOpen() && openedByHover) {
+          openedByHover = false;
+          items()[0]?.focus({ preventScroll: true });
+        } else {
+          enterOnOpen = !pointerTrigger;
+          showMenuPop(false);
+        }
+        pointerTrigger = false;
+      });
+    } else {
+      trigger.addEventListener('click', (event) => {
+        if (isOpen() && openedByHover && event.detail > 0) {
+          event.preventDefault();
+          openedByHover = false;
+        } else if (!isOpen() && !pointerTrigger) {
+          enterOnOpen = true;
+        }
+        pointerTrigger = false;
+      });
+    }
+
+    trigger.addEventListener('pointerdown', () => {
+      pointerTrigger = true;
+    });
+
+    trigger.addEventListener('pointerenter', () => {
+      if (!canHover.matches) return;
+      cancelClose();
+      showMenuPop(true);
+    });
+
+    trigger.addEventListener('pointerleave', (event) => {
+      if (!canHover.matches) return;
+      startBridge(event);
+      scheduleClose(240);
+    });
+
+    menu.addEventListener('pointerenter', () => {
+      cancelClose();
+    });
+
+    menu.addEventListener('pointerleave', () => {
+      if (!canHover.matches) return;
+      scheduleClose(180);
+    });
+
+    group.addEventListener('pointermove', (event) => {
+      const btn = event.target.closest?.('button[data-tool]');
+      if (!btn || document.activeElement === btn) return;
+      const topEl = document.elementFromPoint(event.clientX, event.clientY);
+      if (topEl && btn.contains(topEl)) {
+        btn.focus({ preventScroll: true });
+      }
+    });
+
+    trigger.addEventListener('keydown', (event) => {
+      if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+        event.preventDefault();
+        enterOnOpen = true;
+        if (isOpen()) {
+          items()[0]?.focus({ preventScroll: true });
+          enterOnOpen = false;
+        } else {
+          showMenuPop(false);
+        }
+      } else if (event.key === 'Escape' && isOpen()) {
+        event.preventDefault();
+        hideMenuPop(true);
+      }
+    });
+
+    menu.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' || event.key === 'ArrowLeft') {
+        event.preventDefault();
+        event.stopPropagation();
+        hideMenuPop(true);
+      } else if (event.key === 'Tab') {
+        hideMenuPop(false);
+      }
+    });
+
+    menu.addEventListener('toggle', (event) => {
+      const open = event.newState === 'open';
+      trigger.setAttribute('aria-expanded', String(open));
+      if (open) {
+        if (!supportsAnchor) positionFallback();
+        if (enterOnOpen) {
+          enterOnOpen = false;
+          items()[0]?.focus({ preventScroll: true });
+        }
+      } else {
+        stopBridge();
+        cancelClose();
+        openedByHover = false;
+        enterOnOpen = false;
+      }
+    });
+
+    document.addEventListener('focusin', (event) => {
+      if (!isOpen()) return;
+      if (trigger.contains(event.target) || menu.contains(event.target)) return;
+      hideMenuPop(false);
+    });
+
+    addEventListener('resize', () => {
+      if (isOpen() && !supportsAnchor) positionFallback();
+    });
+
+    for (const btn of items()) {
+      btn.addEventListener('click', (event) => {
+        const tool = btn.dataset.tool;
+        const fromKeyboard = event.detail === 0;
+        hideMenuPop(fromKeyboard);
+        showPdfAction(null, tool);
+      });
+    }
+  }
+  initToolsMenu();
   $('#home-brand').onclick = () => {
     closeDropdown();
     clearSearch();

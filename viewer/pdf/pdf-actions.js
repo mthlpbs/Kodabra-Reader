@@ -1,12 +1,14 @@
 import { h, ib, modal, toast, downloadBlob, formatIconUrl, icon } from '../util.js';
 import { splitRanges, mergePageIndices } from './pdf-split.js';
+import { showEncryptDialog, showDecryptDialog } from './pdf-crypto.js';
+import { showRestoreDialog } from './pdf-restore.js';
 
 const hint = text => h('div', { class: 'hint' }, text);
 const field = (name, control) => h('label', {}, name, control);
 const select = choices => h('select', { class: 'sel' }, choices.map(([value, text]) => h('option', { value }, text)));
 const pdfBlob = bytes => new Blob([bytes], { type: 'application/pdf' });
 
-function dialog(app, title, controls, label, submit, toolWidth = 0) {
+export function dialog(app, title, controls, label, submit, toolWidth = 0) {
   const message = h('div', { role: 'alert' });
   const body = h('div', { class: 'pdf-action' }, toolWidth ? null : hint(app.ctx.name + ' · ' + app.state.pages.length + (app.state.pages.length === 1 ? ' page' : ' pages')), controls, message);
   const { el } = modal({ title, body, width: toolWidth || 470, actions: [
@@ -296,6 +298,9 @@ function workshop(app, merging) {
 }
 
 export function showPdfAction(app, action) {
+  if (action === 'encrypt') return showEncryptDialog(app, dialog, (file) => showDecryptDialog(app, dialog, file));
+  if (action === 'decrypt') return showDecryptDialog(app, dialog);
+  if (action === 'restore') return showRestoreDialog(app, dialog, (file) => showDecryptDialog(app, dialog, file));
   if (app?.passwordProtected) return toast('This PDF is protected and opens in read-only mode.');
   if (action === 'metadata') return metadata(app);
   if (action === 'split' && app?.state.pages.length < 2) return toast('This PDF has only one page.');

@@ -1,3 +1,4 @@
+import { installTabSwipe } from '../viewer/sidebar-swipe.js';
 import { COMPANION_STATUS, probeCompanion, sendCompanionMessage, detectBrowserName, downloadCompanion, isWindows } from '../shared/companion.js';
 import { effectiveReaderTheme, getSettings, setSettings } from '../shared/settings.js';
 import { enginesFrom, activeEngine, cleanEngine, DEFAULT_ENGINES } from '../shared/search.js';
@@ -34,6 +35,7 @@ export async function initSettings(root, themeRoot) {
       for (const req of await cache.keys()) if (/kokoro/i.test(req.url)) await cache.delete(req);
     } catch { /* already gone */ }
   })();
+  installTabSwipe(root.querySelector('main'), '.tabs', '.tab:enabled', '.pane:not([hidden])');
   const tabBar = root.querySelector('.tabs');
   const tabs = [...root.querySelectorAll('[role="tab"]')];
   const panes = [...root.querySelectorAll('[role="tabpanel"]')];

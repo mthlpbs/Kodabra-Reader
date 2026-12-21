@@ -46,7 +46,9 @@
   .ib:hover{background:var(--soft);color:var(--fg)}
   .ib svg{width:16px;height:16px}
   .bd{padding:10px 14px 14px;overflow:auto;flex:1 1 auto;min-height:0;overscroll-behavior:contain}
-  .src{color:var(--mut);font-size:12.5px;max-height:72px;overflow:auto;border-left:3px solid var(--line);padding-left:8px;margin-bottom:10px;white-space:pre-wrap}
+  .source-row{display:flex;align-items:center;gap:6px;flex:1;min-width:0}
+  .bd .source-row{margin-bottom:10px}
+  .src{flex:1;min-width:0;overflow-wrap:anywhere;color:var(--mut);font-size:12.5px;max-height:72px;overflow:auto;border-left:3px solid var(--line);padding-left:8px;white-space:pre-wrap}
   .row{display:flex;align-items:center;gap:6px;margin-bottom:8px}
   select{font:12.5px system-ui;color:var(--fg);background:var(--soft);border:1px solid var(--line);border-radius:7px;padding:4px 6px;max-width:170px}
   select option,select optgroup{background-color:var(--pop-solid);color:var(--fg)}
@@ -212,7 +214,7 @@
     if (!text) return;
     ensureHost(); hideBubble();
     loadSettings();
-    state.mode = mode; state.text = text;
+    state.mode = singleWord(text) ? mode : 'translate'; state.text = text;
     anchor = rect ? { left: rect.left, top: rect.top, bottom: rect.bottom, width: rect.width } : null;
     dragged = false;
     if (!card) {
@@ -225,26 +227,33 @@
     card.classList.toggle('dark', isDark());
     render();
     place();
-    makeDraggable();
   }
 
   function render() {
     const { mode, text } = state;
     const srcSi = hasSi(text);
+    const hasTabs = singleWord(text);
+    const source = mode === 'translate' ? `
+      <div class="source-row">
+        <button class="ib" data-a="speak-src" title="Read selection aloud">${I.speak}</button>
+        <div class="src${srcSi ? ' si' : ''}"${srcSi ? ' lang="si"' : ''}>${esc(text.length > 600 ? text.slice(0, 600) + '…' : text)}</div>
+      </div>` : '';
+    const tabs = `
+      <div class="tabs">
+        <button class="tab ${mode === 'translate' ? 'on' : ''}" data-m="translate">Translate</button>
+        <button class="tab ${mode === 'dictionary' ? 'on' : ''}" data-m="dictionary">Dictionary</button>
+      </div>`;
     card.innerHTML = `
       <div class="hd">
-        <div class="tabs">
-          <button class="tab ${mode === 'translate' ? 'on' : ''}" data-m="translate">Translate</button>
-          ${singleWord(text) ? '<button class="tab ' + (mode === 'dictionary' ? 'on' : '') + '" data-m="dictionary">Dictionary</button>' : ''}
-        </div>
-        <button class="ib" data-a="speak-src" title="Read aloud">${I.speak}</button>
+        ${hasTabs ? tabs : source}
         <button class="ib" data-a="close" title="Close (Esc)">${I.close}</button>
       </div>
-      <div class="bd"><div class="src${srcSi ? ' si' : ''}"${srcSi ? ' lang="si"' : ''}>${esc(text.length > 600 ? text.slice(0, 600) + '…' : text)}</div><div class="res"><div class="sk"></div><div class="sk" style="width:70%"></div><div class="sk" style="width:85%"></div></div></div>
+      <div class="bd">${hasTabs ? source : ''}<div class="res"><div class="sk"></div><div class="sk" style="width:70%"></div><div class="sk" style="width:85%"></div></div></div>
       <div class="ft"><span class="srcname"></span><span class="sp"></span><a class="more" target="_blank" rel="noopener"></a></div>`;
     card.querySelectorAll('.tab').forEach((b) => b.onclick = () => { state.mode = b.dataset.m; render(); });
     card.querySelector('[data-a=close]').onclick = hide;
-    card.querySelector('[data-a=speak-src]').onclick = () => runAction('ink:speak', text);
+    card.querySelector('[data-a=speak-src]')?.addEventListener('click', () => runAction('ink:speak', text));
+    makeDraggable();
     mode === 'translate' ? doTranslate() : doDefine();
   }
 
