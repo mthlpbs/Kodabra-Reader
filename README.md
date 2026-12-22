@@ -64,12 +64,15 @@ Open a file, paste a URL, drop a folder onto Home or start a blank Markdown docu
 
 | Task | Where to start |
 | --- | --- |
-| Combine parts of several papers | **Home → Merge PDFs**. Choose page ranges for each file, arrange the files and save the result. |
-| Divide a book into chapters | **Home → Split PDF**. Split after a page, every few pages or by custom ranges. For example, `1-4, 5-12` creates two files. |
+| Combine parts of several papers | **Home → Tools → Merge PDFs**. Choose page ranges for each file, arrange the files and save the result. |
+| Divide a book into chapters | **Home → Tools → Split PDF**. Split after a page, every few pages or by custom ranges. For example, `1-4, 5-12` creates two files. |
+| Clean up scanned PDFs or page photos | **Home → Tools → Restore scans**. Straighten pages, correct perspective, soften shadows, crop, balance margins across pages, adjust per-page angle or shift, and apply live filters (**Natural**, **Auto**, **Vivid**, **Grayscale**, **B&W**, **Old paper**). |
+| Password-protect a PDF | **Home → Tools → Encrypt PDF**. Add AES-256 encryption with an open password and optional printing, editing and copying permissions. |
+| Unlock a protected PDF | **Home → Tools → Decrypt PDF**. Remove open passwords and permission restrictions from AES-256, AES-128 or RC4 PDFs. |
 | Rearrange an open document | In **Pages**, select thumbnails, drag to reorder, rotate, extract, delete, add a blank page or insert another PDF. |
 | Correct document information | Choose **Edit PDF metadata** from the library context menu or the reader’s **⋯** menu. Edit title, author, subject, keywords and creator. |
 
-> **PDF limits** · Password-protected PDFs open read-only with the correct password. Existing text edits cover and replace content visually within a fixed layout. Whiteout is unsuitable for removing confidential information. Some added text, including non-Latin scripts, may be rendered as an image.
+> **PDF limits** · Password-protected PDFs open read-only with the correct password, or can be unlocked via **Home → Tools → Decrypt PDF**. Existing text edits cover and replace content visually within a fixed layout. Whiteout is unsuitable for removing confidential information. Some added text, including non-Latin scripts, may be rendered as an image.
 
 ## Books
 
@@ -122,8 +125,8 @@ English OCR runs locally. **Google Lens** sends the selected image to Google for
 
 ## Web and audio
 
-- **Select text on a web page.** Use the floating toolbar or the Kodabra context menu to read aloud, translate, look up a word or search. The dictionary can show pronunciation, audio, examples, definitions and synonyms.
-- **Look something up without losing your place.** Choose a search engine or add your own. Open supported links in a resizable web popup with navigation, pinning, full screen and desktop, tablet or phone layouts. The popup filters ads inside framed pages. Some sites prevent embedding.
+- **Select text.** The compact floating toolbar reads it aloud, looks it up, translates it, searches the web, or sends the selection to ChatGPT when you click **Ask ChatGPT**, and adapts automatically to the light or dark surface behind your selection on websites and inside the reader. Search and ChatGPT each reuse their own built-in browser panel. Switching between them minimizes the previous panel and keeps the conversation or results available. Drag each site icon to reposition it. Define appears for single words only. Enable **Read aloud with ElevenLabs** in Settings after adding a key to use a cloud voice instead of system speech. Turn on **Selection toolbar on websites** to use it outside Kodabra. Highlight stays in the reader.
+- **Look something up without losing your place.** Choose a search engine or add your own. Open supported links in a resizable web popup with navigation, pinning, full screen and desktop, tablet or phone layouts. Built-in browser popups (Search, Ask ChatGPT, Google Lens and framed links) load in isolated `credentialless` frames without reading or sharing your browser cookies, and filter ads inside framed pages. Some sites prevent embedding.
 - **Listen while reading.** Choose a voice, adjust speed and pitch, pause or resume, and follow the current passage with theme-aware highlighting. Optional ElevenLabs integration adds voice and model selection, stability, similarity and usage information.
 
 ### Reading comfort
@@ -137,7 +140,7 @@ Use full screen, hide controls while reading, display the clock or adjust zoom f
 The optional Desktop Companion connects File Explorer to your selected browser. It adds document thumbnails with format badges, protected PDF indicators, file associations and support for local images referenced by Markdown files.
 
 1. Open **Settings → Desktop** or the second step of the setup guide.
-2. Choose **Download setup**, extract `KodabraReader-Setup.zip` and run `KodabraReader-Setup.exe`.
+2. Choose **Download setup**, extract `KodabraReader-Setup.zip` and run the enclosed Kodabra Reader installer.
 3. Select your browser in the installer. Return to the guide to see the connection status. Use **Check again** if needed.
 
 You can also get the [standalone setup archive from Releases](https://github.com/mthlpbs/Kodabra-Reader/releases). Use **Settings → Desktop** to refresh, reinstall or uninstall the companion. Windows also lists it under **Installed apps**.
@@ -174,11 +177,11 @@ You can also get the [standalone setup archive from Releases](https://github.com
 
 Library links, thumbnails, progress, drafts and saved signatures can remain in local browser storage. The browser may synchronize preferences and book settings across devices. The Windows companion passes file information to the extension through a local connection.
 
-Online documents and linked resources contact their hosts. Translation sends text to Google, dictionary lookup sends the term to DictionaryAPI or Google, and visual search sends the selected image to Google Lens. ElevenLabs receives your API key and requested text when you use its voices. The extension keeps the key in local storage. The web popup downloads updates for EasyList, EasyPrivacy and [additional ad filters](https://github.com/brave/adblock-lists).
+Scan restoration and PDF encryption/decryption run completely offline on your device. Built-in web popups do not read or share your browser cookies. Online documents and linked resources contact their hosts. Translation sends text to Google, dictionary lookup sends the term to DictionaryAPI or Google, and visual search sends the selected image to Google Lens. ElevenLabs receives your API key and requested text when you use its voices. The extension keeps the key in local storage. The web popup downloads updates for EasyList, EasyPrivacy and [additional ad filters](https://github.com/brave/adblock-lists).
 
 ## License
 
-Kodabra Reader’s original code is available under the [MIT License](LICENSE). Bundled libraries, fonts, models and filter lists retain their respective licenses. See the [Markdown dependency notices](lib/markdown/NOTICES.txt) and [image codec notes](lib/image-codecs/README.md).
+Kodabra Reader’s original code is available under the [MIT License](LICENSE). Bundled libraries, fonts, models and filter lists retain their respective licenses — including [Papero Engine](https://github.com/joshpuckett/papero-engine) (MIT) and [qpdf-wasm](https://github.com/neslinesli93/qpdf-wasm) (ISC). See the [Markdown dependency notices](lib/markdown/NOTICES.txt) and [image codec notes](lib/image-codecs/README.md).
 
 <div align="center">
   <a href="https://github.com/mthlpbs/Kodabra-Reader/releases"><strong>Get Kodabra Reader ↗</strong></a>
